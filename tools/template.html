@@ -1,0 +1,574 @@
+<title>YOLO11n 解剖図</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: 左に章立ての解説パネル、右に 3D の層ブロック。スマホでは 3D が上、解説が下。
+   単一のダークテーマ（暗い実験台の上にテンソルを並べた見た目）で固定する。 */
+:root {
+  --bg: #0f1420;        /* 台座の紺 */
+  --panel: #151b29;
+  --line: #273046;
+  --fg: #e4e8f1;
+  --muted: #8d97ad;
+  --accent: #f2a541;    /* 活性・検出の琥珀 */
+  --struct: #5fb3c9;    /* 構造線の青緑 */
+  --font-body: "IBM Plex Sans JP", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.7; overflow: hidden; }
+.app { display: grid; grid-template-columns: minmax(330px, 420px) 1fr; height: 100%; }
+.panel { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  padding-left: max(18px, env(safe-area-inset-left, 0px)); padding-right: 18px; }
+.panel header { padding-block: 16px 10px; border-bottom: 1px solid var(--line); }
+.panel h1 { font-size: 19px; margin: 0; letter-spacing: .02em; text-wrap: balance; }
+.panel h1 span { color: var(--accent); font-family: var(--font-mono); font-weight: 600; }
+.sub { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+nav.steps { display: flex; flex-wrap: wrap; gap: 4px; padding-block: 10px; }
+nav.steps button { font: 500 12px var(--font-mono); background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; cursor: pointer; }
+nav.steps button:hover { color: var(--fg); border-color: var(--muted); }
+nav.steps button[aria-current="step"] { background: var(--accent); border-color: var(--accent); color: #1a1206; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--struct); outline-offset: 2px; }
+.body { overflow-y: auto; flex: 1; min-height: 0; padding-block: 4px 18px; }
+.eyebrow { font: 600 11px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--struct); margin: 6px 0 0; }
+.body h2 { font-size: 20px; margin: 2px 0 8px; text-wrap: balance; line-height: 1.4; }
+.body p { margin: 0 0 10px; max-width: 62ch; }
+.body b { color: var(--accent); font-weight: 500; }
+code, .mono { font-family: var(--font-mono); font-size: 12.5px; }
+code { background: #0c1019; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
+.shape { display: inline-block; font: 600 12px var(--font-mono); color: var(--accent); }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 14px; }
+.stat { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.stat .v { font: 600 18px var(--font-mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+.stat .k { color: var(--muted); font-size: 11.5px; }
+figure { margin: 10px 0 14px; }
+figcaption { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.grid8 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.grid8 canvas, .grid3 canvas, figure canvas { width: 100%; height: auto; display: block; image-rendering: pixelated; border-radius: 2px; background: #000; }
+.grid8 div { font: 10px var(--font-mono); color: var(--muted); }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.grid3 div, .grid2 div { font: 11px var(--font-mono); color: var(--muted); }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.flow { display: flex; flex-direction: column; align-items: stretch; gap: 3px; margin: 10px 0 14px; font: 11.5px var(--font-mono); }
+.flow .row { display: flex; gap: 4px; }
+.flow .n { flex: 1; border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; text-align: center; background: #10151f; min-width: 0; }
+.flow .n.hi { border-color: var(--accent); color: var(--accent); }
+.flow .n.st { border-color: var(--struct); color: var(--struct); }
+.flow .ar { text-align: center; color: var(--muted); line-height: 1; }
+table.t { border-collapse: collapse; width: 100%; font: 12px var(--font-mono); font-variant-numeric: tabular-nums; margin: 8px 0 12px; }
+table.t td, table.t th { border-bottom: 1px solid var(--line); padding: 3px 4px; text-align: right; }
+table.t th { color: var(--muted); font-weight: 400; }
+table.t td:first-child, table.t th:first-child { text-align: left; }
+.pager { display: flex; gap: 8px; padding-block: 10px max(12px, env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
+.pager button { flex: 1; font: 500 13px var(--font-body); background: #1d2537; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 7px; cursor: pointer; }
+.pager button:hover:not(:disabled) { border-color: var(--accent); }
+.pager button:disabled { opacity: .35; cursor: default; }
+.stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.stage canvas.gl { display: block; width: 100%; height: 100%; cursor: grab; }
+.labels { position: absolute; inset: 0; pointer-events: none; }
+.lbl { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; font: 11px var(--font-mono); color: var(--fg); background: rgba(15, 20, 32, .82); border: 1px solid var(--line); border-radius: 3px; padding: 1px 5px; }
+.lbl b { color: var(--accent); font-weight: 600; }
+.lbl.row { transform: translate(-100%, -50%); color: var(--struct); border-color: transparent; background: transparent; }
+.hint { position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); bottom: 10px; font: 11px var(--font-mono); color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.hint button { font: 500 11px var(--font-mono); color: var(--fg); background: rgba(21, 27, 41, .9); border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; cursor: pointer; pointer-events: auto; }
+.legend { position: absolute; left: 12px; top: 10px; display: flex; flex-wrap: wrap; gap: 4px 10px; font: 11px var(--font-mono); color: var(--muted); max-width: calc(100% - 24px); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.err { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 20px; text-align: center; }
+@media (max-width: 760px) {
+  body { overflow: auto; }
+  .app { grid-template-columns: 1fr; grid-template-rows: 46vh auto; height: auto; }
+  .stage { order: -1; height: 46vh; }
+  .panel { border-right: 0; border-top: 1px solid var(--line); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px)); }
+  .body { overflow: visible; }
+  .legend { display: none; }
+  .hint span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<div class="app">
+  <section class="panel" aria-label="解説">
+    <header>
+      <h1><span>YOLO11n</span> 解剖図</h1>
+      <p class="sub">640×640 の画像 1 枚が 23 層を通って箱になるまで。数値はすべて実モデルで計算したもの。</p>
+      <nav class="steps" id="steps" aria-label="章"></nav>
+    </header>
+    <div class="body" id="body"></div>
+    <div class="pager">
+      <button id="prev" type="button">← 前へ</button>
+      <button id="next" type="button">次へ →</button>
+    </div>
+  </section>
+  <section class="stage" id="stage" aria-label="3D モデル">
+    <div class="legend" id="legend"></div>
+    <div class="labels" id="labels"></div>
+    <div class="hint"><span>ドラッグで回転 · ホイールでズーム · ←→ で章移動</span><button id="overview" type="button">全体を見る</button></div>
+  </section>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const D = /*__DATA__*/;
+const L = D.layers;
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---------- カラーマップ（紺→青緑→琥珀→白） ---------- */
+const STOPS = [[0, [8, 12, 24]], [0.3, [24, 70, 110]], [0.55, [60, 165, 180]], [0.8, [242, 165, 65]], [1, [255, 246, 220]]];
+const LUT = new Uint8ClampedArray(256 * 3);
+for (let i = 0; i < 256; i++) {
+  const t = i / 255; let k = 0; while (k < STOPS.length - 2 && t > STOPS[k + 1][0]) k++;
+  const [t0, c0] = STOPS[k], [t1, c1] = STOPS[k + 1], u = (t - t0) / (t1 - t0);
+  for (let j = 0; j < 3; j++) LUT[i * 3 + j] = c0[j] + (c1[j] - c0[j]) * u;
+}
+const imgCache = new Map();
+function loadImg(src) {
+  if (!imgCache.has(src)) imgCache.set(src, new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; }));
+  return imgCache.get(src);
+}
+async function colorized(src, canvas) {
+  const im = await loadImg(src);
+  const c = canvas || document.createElement("canvas");
+  c.width = im.width; c.height = im.height;
+  const g = c.getContext("2d"); g.drawImage(im, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height);
+  for (let p = 0; p < d.data.length; p += 4) { const v = d.data[p]; d.data[p] = LUT[v * 3]; d.data[p + 1] = LUT[v * 3 + 1]; d.data[p + 2] = LUT[v * 3 + 2]; }
+  g.putImageData(d, 0, 0); return c;
+}
+/* 入力画像の上に熱マップ等を重ねる */
+async function overlay(canvas, heatSrc, alpha = 0.6, size = 640) {
+  const base = await loadImg(D.image);
+  canvas.width = size; canvas.height = size;
+  const g = canvas.getContext("2d"); g.drawImage(base, 0, 0, size, size);
+  if (heatSrc) {
+    const h = await colorized(heatSrc);
+    g.globalAlpha = alpha; g.imageSmoothingEnabled = false; g.drawImage(h, 0, 0, size, size); g.globalAlpha = 1;
+  }
+  return g;
+}
+const CLS_COLOR = n => n === "bus" ? "#f2a541" : n === "person" ? "#5fb3c9" : "#e46d8a";
+function drawBoxes(g, boxes, s = 1, lw = 3, label = true) {
+  for (const b of boxes) {
+    const [x1, y1, x2, y2] = b.xyxy.map(v => v * s);
+    const name = b.name || D.names[b.cls];
+    g.strokeStyle = CLS_COLOR(name); g.lineWidth = lw; g.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    if (label) {
+      const t = `${name} ${b.conf.toFixed(2)}`; g.font = `600 ${Math.round(15 * s * 1.2)}px JetBrains Mono, monospace`;
+      const w = g.measureText(t).width + 8;
+      g.fillStyle = CLS_COLOR(name); g.fillRect(x1 - lw / 2, y1 - 20 * s * 1.2, w, 20 * s * 1.2);
+      g.fillStyle = "#10141f"; g.fillText(t, x1 + 3, y1 - 5 * s * 1.2);
+    }
+  }
+}
+
+/* ---------- 3D シーンのブロック定義 ---------- */
+const KIND = {
+  input:  { color: 0x9aa4b8, name: "入力" },
+  conv:   { color: 0x5b7bd5, name: "Conv（3×3, stride 2）" },
+  c3k2:   { color: 0x3fa7a0, name: "C3k2" },
+  sppf:   { color: 0x9a6fd6, name: "SPPF" },
+  psa:    { color: 0xd8607f, name: "C2PSA（注意）" },
+  up:     { color: 0x7d8799, name: "Upsample" },
+  concat: { color: 0xb9c2d3, name: "Concat" },
+  det:    { color: 0xf2a541, name: "Detect" },
+};
+const kindOf = t => ({ Conv: "conv", C3k2: "c3k2", SPPF: "sppf", C2PSA: "psa", Upsample: "up", Concat: "concat" })[t];
+const sideOf = H => 1.6 * Math.sqrt(H / 10);
+const thickOf = C => 0.34 * Math.sqrt(C);
+const rowOf = H => Math.round(Math.log2(640 / H));
+const ROW_Y = (() => { const y = [0]; for (let r = 1; r <= 5; r++) y[r] = y[r - 1] - (sideOf(640 / 2 ** (r - 1)) / 2 + sideOf(640 / 2 ** r) / 2 + 2.2); return y; })();
+
+const blocks = {};   // id -> {id, kind, H, C, x, y, side, thick, ...}
+const order = [];
+function addBlock(b) { blocks[b.id] = b; order.push(b.id); }
+addBlock({ id: "in", kind: "input", H: 640, C: 3, title: "入力画像", tex: { img: D.image } });
+for (const l of L) addBlock({ id: "L" + l.i, kind: kindOf(l.type), H: l.H, C: l.C, layer: l, title: `#${l.i} ${l.type}`, tex: { gray: l.ch[0].img } });
+D.levels.forEach((lv, k) => addBlock({ id: "D" + k, kind: "det", H: lv.H, C: 84, title: `Detect P${k + 3}`, tex: { heat: lv.heat }, level: lv }));
+addBlock({ id: "out", kind: "out", H: 640, C: 1, title: "最終出力", tex: { out: true } });
+
+// x 座標: 実行順に左から右へ。Detect の 3 本は同じ列。
+{
+  let x = 0, prevHalf = 0;
+  const cols = order.filter(id => !/^D[12]$/.test(id));
+  for (const id of cols) {
+    const b = blocks[id]; const s = sideOf(b.H);
+    let half = s / 2;
+    if (id === "D0") half = sideOf(80) / 2;
+    x += prevHalf + (prevHalf ? 2.0 : 0) + half; prevHalf = half;
+    b.x = x;
+    if (id === "D0") { blocks.D1.x = x; blocks.D2.x = x; }
+  }
+}
+for (const id of order) {
+  const b = blocks[id];
+  b.side = sideOf(b.H); b.thick = b.kind === "out" ? 0.15 : thickOf(b.C);
+  b.y = b.kind === "out" ? (ROW_Y[3] + ROW_Y[4]) / 2 : ROW_Y[rowOf(b.H)];
+}
+// データの流れ（線）
+const links = [];
+const idOfLayer = j => (j === -1 ? null : "L" + j);
+links.push(["in", "L0"]);
+for (const l of L) {
+  const srcs = Array.isArray(l.f) ? l.f : [l.f];
+  for (const s of srcs) links.push([s === -1 ? (l.i === 0 ? "in" : "L" + (l.i - 1)) : "L" + s, "L" + l.i, s !== -1 && s !== l.i - 1]);
+}
+links.push(["L16", "D0"], ["L19", "D1"], ["L22", "D2"], ["D0", "out"], ["D1", "out"], ["D2", "out"]);
+const srcOf = {}; for (const [a, b] of links) (srcOf[b] ||= []).push(a);
+
+/* ---------- 章 ---------- */
+const fmt = n => n.toLocaleString("en-US");
+const shp = id => { const b = blocks[id]; return `${b.C}×${b.H}×${b.H}`; };
+const lay = i => L[i];
+const sumP = ids => ids.reduce((s, i) => s + L[i].params, 0);
+const lv = D.levels;
+const dfl = D.dfl;
+const best = D.boxes[0];
+
+function chGrid(i) {
+  const l = L[i];
+  return `<figure><div class="grid8">${l.ch.map((c, k) => `<div><canvas data-gray="${k}" data-layer="${i}"></canvas>ch ${c.idx}</div>`).join("")}</div>
+  <figcaption>#${i} の出力 ${l.C} チャンネルのうち、ばらつきが大きい 8 枚。明るいほど強く反応した場所。</figcaption></figure>`;
+}
+const flow = rows => `<div class="flow">${rows.map(r => r === "↓" ? `<div class="ar">↓</div>` : `<div class="row">${(Array.isArray(r) ? r : [r]).map(n => { const m = /^(\*|\+)?(.*)$/.exec(n); return `<div class="n ${m[1] === "*" ? "hi" : m[1] === "+" ? "st" : ""}"${m[2] ? "" : ' style="visibility:hidden"'}>${m[2] || "-"}</div>`; }).join("")}</div>`).join("")}</div>`;
+
+const CHAPTERS = [
+  { key: "overview", label: "全体", focus: order, html: () => `
+    <p class="eyebrow">Overview</p><h2>画像 1 枚が「箱のリスト」になるまで</h2>
+    <p>右の 3D は YOLO11n の全 23 層です。1 つのブロックが 1 つの特徴マップ（テンソル）で、<b>正面の面の大きさ＝縦横の解像度</b>、<b>奥行き＝チャンネル数</b>を表します。正面の模様は、バスの写真を実際に流したときのその層の反応です。</p>
+    <p>左から右へ処理が進みます。上の段ほど解像度が高く、下の段ほど粗くなります。前半（バックボーン）で段を下りながら意味を濃縮し、後半（ネック）で段を上り下りして解像度の違う情報を混ぜ、最後に 3 つの段それぞれで箱を予測します。</p>
+    <div class="stats">
+      <div class="stat"><div class="v">${(D.total_params / 1e6).toFixed(2)}M</div><div class="k">パラメータ数</div></div>
+      <div class="stat"><div class="v">3×640×640</div><div class="k">入力テンソル</div></div>
+      <div class="stat"><div class="v">84×8400</div><div class="k">出力（4 座標＋80 クラス）×候補</div></div>
+      <div class="stat"><div class="v">${D.candidates} → ${D.boxes.length}</div><div class="k">確信度 0.25 以上の候補 → NMS 後</div></div>
+    </div>
+    <p>LLM の可視化ではトークンが縦に流れていきました。YOLO では流れるのは「画像の格子」です。格子のマス目がだんだん粗くなり、1 マスが担当する範囲が広がっていく、という見方をすると全体がつかみやすくなります。</p>` },
+
+  { key: "input", label: "入力", focus: ["in"], html: () => `
+    <p class="eyebrow">Input · 3×640×640</p><h2>画像は 3 枚の数値の板</h2>
+    <p>元画像（810×1080）を縦横比を保ったまま 640×640 に縮め、余白を灰色で埋めます（レターボックス）。画素値は 0〜255 を 255 で割り、0〜1 の小数にします。</p>
+    <p>テンソルとしては <span class="shape">3×640×640</span>。R・G・B の 3 枚の板が重なったもので、要素数は ${fmt(3 * 640 * 640)} 個です。</p>
+    <figure><canvas id="fig-input"></canvas><figcaption>モデルに入る 640×640 の画像。左右の灰色はレターボックスの余白。</figcaption></figure>` },
+
+  { key: "stem", label: "#0-1", focus: ["in", "L0", "L1"], html: () => `
+    <p class="eyebrow">Stem · Conv ×2</p><h2>まず解像度を 1/4 に</h2>
+    <p>最初の 2 層は普通の畳み込みです。YOLO の <code>Conv</code> は <b>Conv2d → BatchNorm → SiLU</b> の 3 点セットで、ここでは 3×3 のフィルタを 2 マスずつずらして（stride 2）かけます。</p>
+    ${flow(["*Conv2d 3×3, stride 2", "↓", "BatchNorm", "↓", "SiLU  x·σ(x)"])}
+    <table class="t"><tr><th>層</th><th>出力</th><th>パラメータ</th></tr>
+      <tr><td>#0 Conv 3→16</td><td>${shp("L0")}</td><td>${fmt(lay(0).params)}</td></tr>
+      <tr><td>#1 Conv 16→32</td><td>${shp("L1")}</td><td>${fmt(lay(1).params)}</td></tr></table>
+    <p>#0 のパラメータ ${fmt(lay(0).params)} 個は、3×3×3 のフィルタ 16 枚（432）と BatchNorm の 32 個です。2 層で縦横は 640→160 になり、チャンネルは 3→32 に増えます。</p>
+    ${chGrid(1)}` },
+
+  { key: "c3k2", label: "C3k2", focus: ["L2"], html: () => `
+    <p class="eyebrow">#2 · C3k2</p><h2>半分だけ深く通して、あとで合流</h2>
+    <p>YOLO11 の主力ブロックです。1×1 畳み込みのあとチャンネルを半分に<b>分割</b>し、片方はそのまま、もう片方だけをボトルネック（3×3 畳み込み 2 回＋残差接続）に通します。最後に途中経過も含めて全部を連結して 1×1 畳み込みで混ぜます。</p>
+    ${flow(["+入力 32×160×160", "↓", "Conv 1×1 · 32→32", "↓", ["split 16", "split 16"], ["そのまま", "*Bottleneck 16→8→16 (+残差)"], "↓", "Concat 16+16+16 = 48", "↓", "Conv 1×1 · 48→64", "↓", "+出力 64×160×160"])}
+    <p>全チャンネルを毎回重い処理に通さないので、計算を抑えつつ勾配の通り道が短くなります（CSP 構造）。#6 と #8 の C3k2 では、ボトルネックの代わりに一回り大きい C3k ブロックが入ります。</p>
+    ${chGrid(2)}` },
+
+  { key: "backbone", label: "#3-8", focus: ["L3", "L4", "L5", "L6", "L7", "L8"], html: () => `
+    <p class="eyebrow">Backbone · #3–8</p><h2>段を下りるたびに、1 マスが見る範囲が広がる</h2>
+    <p>「stride 2 の Conv で半分に縮める → C3k2 で特徴を作る」を 3 回くり返します。解像度が半分になるたびに 1 マスが担当する元画像の範囲は 2 倍になります。</p>
+    <table class="t"><tr><th>段</th><th>出力</th><th>1 マス＝</th><th>パラメータ</th></tr>
+      <tr><td>P3（#3-4）</td><td>${shp("L4")}</td><td>8 px</td><td>${fmt(sumP([3, 4]))}</td></tr>
+      <tr><td>P4（#5-6）</td><td>${shp("L6")}</td><td>16 px</td><td>${fmt(sumP([5, 6]))}</td></tr>
+      <tr><td>P5（#7-8）</td><td>${shp("L8")}</td><td>32 px</td><td>${fmt(sumP([7, 8]))}</td></tr></table>
+    <p>ここで作られた P3・P4・P5 の 3 つの段が、あとで小・中・大の物体を受け持ちます。浅い P3 は輪郭や模様に、深い P5 は「バスらしさ」のような大きなまとまりに反応しやすくなります。</p>
+    <div class="grid3">${[4, 6, 8].map(i => `<div><canvas data-mean="${i}"></canvas>#${i} 平均 ${L[i].H}×${L[i].W}</div>`).join("")}</div>
+    <p class="sub" style="margin-top:6px">各層の全チャンネルの |活性| 平均。段が下がるほど粗く、まとまった領域に反応している。</p>` },
+
+  { key: "sppf", label: "SPPF", focus: ["L9"], html: () => `
+    <p class="eyebrow">#9 · SPPF</p><h2>最大値プーリングを 3 回重ねて視野を広げる</h2>
+    <p>20×20 の最下段で、5×5 の最大値プーリング（stride 1 なので大きさは変わらない）を 3 回続けてかけます。1 回目は 5×5、2 回目は実質 9×9、3 回目は 13×13 の範囲から最大値を拾ったことになります。</p>
+    ${flow(["+入力 256×20×20", "↓", "Conv 1×1 · 256→128", "↓", ["x", "*MaxPool 5", "*MaxPool 5 ×2", "*MaxPool 5 ×3"], "↓", "Concat 128×4 = 512", "↓", "Conv 1×1 · 512→256"])}
+    <p>4 つの視野の結果を並べて連結するので、「近所だけ」と「広い範囲」の情報が同じマスに同居します。パラメータは ${fmt(lay(9).params)} 個で、プーリング自体には学習するパラメータがありません。</p>
+    ${chGrid(9)}` },
+
+  { key: "psa", label: "C2PSA", focus: ["L10"], html: () => `
+    <p class="eyebrow">#10 · C2PSA</p><h2>ここだけ、LLM と同じ自己注意</h2>
+    <p>YOLO11 で新しく入ったブロックです。20×20 の特徴マップを <b>400 個のトークン</b>として並べ、LLM と同じ Q·K·V の自己注意をかけます。各マスが、画像全体のどのマスの情報を集めるかを自分で決めます。</p>
+    ${flow(["+入力 256×20×20", "↓", "Conv 1×1 · 256→256", "↓", ["split 128 (そのまま)", "split 128"], ["", "*Attention: 2 heads · key 32 · value 64"], ["", "↓ +残差"], ["", "FFN 128→256→128 (+残差)"], "↓", "Concat → Conv 1×1 · 256→256"])}
+    <p>注意をかけるのはチャンネルの半分だけです（C2 構造）。トークン 400 個なら注意行列は 400×400 で済むので、解像度が最も低いこの段に置かれています。V には 3×3 の depthwise 畳み込みを足して、位置の情報を補っています。</p>
+    <figure><div class="grid2">${D.attn.maps.map((_, h) => `<div><canvas data-attn="${h}"></canvas>head ${h + 1}</div>`).join("")}</div>
+    <figcaption>バス中央のマス（列 ${D.attn.qx}・行 ${D.attn.qy}、白枠）が、400 マスのどこに注意を向けているか。明るいほど重みが大きい。</figcaption></figure>` },
+
+  { key: "topdown", label: "#11-16", focus: ["L10", "L11", "L12", "L13", "L14", "L15", "L16", "L6", "L4"], html: () => `
+    <p class="eyebrow">Neck · top-down</p><h2>粗い意味を、細かい段に戻す</h2>
+    <p>ここからがネック（FPN）です。最下段（20×20）の「何があるか」という情報を、最近傍補間で 2 倍に拡大（Upsample）し、バックボーンの同じ解像度の出力と<b>チャンネル方向に連結</b>（Concat）します。3D では連結ブロックが 2 色に分かれて見えます。</p>
+    ${flow(["+#10  256×20×20", "↓ Upsample ×2", ["256×40×40", "+#6 からの近道 128×40×40"], "↓ Concat", "384×40×40 → C3k2 → #13  128×40×40", "↓ Upsample ×2", ["128×80×80", "+#4 からの近道 128×80×80"], "↓ Concat", "*256×80×80 → C3k2 → #16  64×80×80  (P3 出力)"])}
+    <p>右へ流れていた線とは別に、下をくぐって戻ってくる弧が「近道」（スキップ接続）です。拡大しただけの粗い情報に、バックボーンが持っていた細かい位置情報を足しています。</p>
+    ${chGrid(16)}` },
+
+  { key: "bottomup", label: "#17-22", focus: ["L16", "L17", "L18", "L19", "L20", "L21", "L22", "L13", "L10"], html: () => `
+    <p class="eyebrow">Neck · bottom-up</p><h2>今度は細かい情報を、粗い段へ</h2>
+    <p>P3 の出力を stride 2 の Conv で縮めて P4 の段に戻し、#13 と連結します。さらにもう一度縮めて P5 の段で #10 と連結します（PAN）。これで 3 つの段すべてが、上下両方向から情報を受け取ったことになります。</p>
+    <table class="t"><tr><th>出力</th><th>形</th><th>担当</th></tr>
+      <tr><td>#16 → P3</td><td>${shp("L16")}</td><td>小さい物体（8 px 格子）</td></tr>
+      <tr><td>#19 → P4</td><td>${shp("L19")}</td><td>中くらい（16 px 格子）</td></tr>
+      <tr><td>#22 → P5</td><td>${shp("L22")}</td><td>大きい物体（32 px 格子）</td></tr></table>
+    ${chGrid(22)}` },
+
+  { key: "detect", label: "Detect", focus: ["L16", "L19", "L22", "D0", "D1", "D2"], html: () => `
+    <p class="eyebrow">#23 · Detect</p><h2>全マスが「ここに何がある？」に答える</h2>
+    <p>3 つの段それぞれに、同じ形の頭（ヘッド）が付きます。<b>各マスが 1 つの候補</b>で、アンカーボックスは使いません。1 マスにつき 2 系統の出力を出します。</p>
+    ${flow([["*箱の枝", "+クラスの枝"], ["Conv 3×3 → Conv 3×3", "DWConv 3×3 → Conv 1×1 ×2"], ["Conv 1×1 → 64 = 4 辺 × 16 段階", "Conv 1×1 → 80 クラス"]])}
+    <p>候補の数は ${lv.map(v => `${v.H}×${v.W}`).join(" + ")} = <b>${fmt(lv.reduce((s, v) => s + v.H * v.W, 0))}</b>。出力テンソルは 4（箱）+ 80（クラス確率）で <span class="shape">${D.out_shape.slice(1).join("×")}</span> になります。物体らしさ（objectness）の出力は別に持たず、クラス確率の最大値をそのまま確信度に使います。</p>
+    <figure><div class="grid3">${lv.map((v, k) => `<div><canvas data-heat="${k}"></canvas>P${k + 3} · ${v.H}×${v.W}<br>最大 ${v.maxscore.toFixed(2)}</div>`).join("")}</div>
+    <figcaption>各マスの最大クラス確率。人は P3・P4 で、大きいバスは粗い P5 で強く反応している。</figcaption></figure>
+    <p>ヘッドのパラメータは ${fmt(D.total_params - L.reduce((s, l) => s + l.params, 0))} 個で、モデル全体の約 ${Math.round((D.total_params - L.reduce((s, l) => s + l.params, 0)) / D.total_params * 100)}% を占めます。</p>` },
+
+  { key: "dfl", label: "DFL", focus: ["D" + dfl.level, "out"], html: () => `
+    <p class="eyebrow">Box decoding · DFL</p><h2>辺までの距離を「確率分布」で答える</h2>
+    <p>箱は「マスの中心から左・上・右・下の辺までの距離」で表します。距離を 1 つの数で答える代わりに、0〜15 の 16 段階それぞれの確率を出し、その<b>期待値</b>を距離とします（Distribution Focal Loss）。境界があいまいなときは分布が広がり、その迷いをそのまま表せます。</p>
+    <figure><svg id="dfl-svg" viewBox="0 0 360 230" width="100%" role="img" aria-label="4 辺の距離の確率分布"></svg>
+    <figcaption>バスに最も強く反応したマス（P${dfl.level + 3}、列 ${dfl.gx}・行 ${dfl.gy}）の 4 つの分布。琥珀色の線が期待値。</figcaption></figure>
+    <table class="t"><tr><th>辺</th><th>期待値</th><th>× stride ${dfl.stride}</th></tr>
+      ${["左", "上", "右", "下"].map((s, k) => `<tr><td>${s}</td><td>${dfl.expect[k].toFixed(2)}</td><td>${(dfl.expect[k] * dfl.stride).toFixed(0)} px</td></tr>`).join("")}</table>
+    <figure><canvas id="fig-dfl"></canvas><figcaption>マス中心（点）から 4 辺までの距離を広げると、バスの箱になる。</figcaption></figure>` },
+
+  { key: "nms", label: "NMS", focus: ["D0", "D1", "D2", "out"], html: () => `
+    <p class="eyebrow">Post-process · NMS</p><h2>8400 個から、残すのは ${D.boxes.length} 個</h2>
+    <p>8400 個の候補のうち、確信度が 0.25 以上なのは ${D.candidates} 個でした。同じ物体に隣のマスや別の段からも箱が出るので、重なり（IoU）が 0.7 を超える同じクラスの箱は、確信度の高いほうだけを残します。これが NMS（非最大値抑制）です。</p>
+    <div class="grid2"><div><canvas id="fig-cand"></canvas>NMS 前 · ${D.candidates} 個</div><div><canvas id="fig-final"></canvas>NMS 後 · ${D.boxes.length} 個</div></div>
+    <table class="t"><tr><th>クラス</th><th>確信度</th><th>x1, y1, x2, y2</th></tr>
+      ${D.boxes.map(b => `<tr><td>${b.name}</td><td>${b.conf.toFixed(3)}</td><td>${b.xyxy.map(v => Math.round(v)).join(", ")}</td></tr>`).join("")}</table>
+    <p class="sub">座標は 640×640 のレターボックス画像上の値。ultralytics ${D.version}、yolo11n.pt、bus.jpg で計算。</p>` },
+];
+
+/* ---------- three.js シーン ---------- */
+const stage = document.getElementById("stage");
+const labelsEl = document.getElementById("labels");
+let renderer, scene, camera, controls, gl = true;
+const meshes = {};   // id -> {group, mats:[], edges, label}
+try {
+  if (!window.THREE) throw new Error("three.js を読み込めませんでした");
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+} catch (e) { gl = false; stage.insertAdjacentHTML("beforeend", `<div class="err">3D 表示を開けませんでした（${e.message}）。左の解説と図はそのまま読めます。</div>`); }
+
+function stripeTex(n, horizontal, color) {
+  const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d");
+  g.fillStyle = color; g.fillRect(0, 0, 128, 128);
+  g.fillStyle = "rgba(10,14,24,0.45)";
+  const k = Math.max(2, Math.min(n, 48));
+  for (let i = 1; i < k; i++) { const p = Math.round(i * 128 / k); horizontal ? g.fillRect(0, p, 128, 1) : g.fillRect(p, 0, 1, 128); }
+  const t = new THREE.CanvasTexture(c); t.anisotropy = 4; return t;
+}
+const hex = n => "#" + n.toString(16).padStart(6, "0");
+
+async function faceTexture(b) {
+  const c = document.createElement("canvas");
+  if (b.tex.img) { const im = await loadImg(b.tex.img); c.width = c.height = 512; c.getContext("2d").drawImage(im, 0, 0, 512, 512); }
+  else if (b.tex.gray) await colorized(b.tex.gray, c);
+  else if (b.tex.heat) await colorized(b.tex.heat, c);
+  else if (b.tex.out) { const g = await overlay(c, null); drawBoxes(g, D.boxes, 1, 4); }
+  const t = new THREE.CanvasTexture(c);
+  if (!b.tex.img && !b.tex.out) { t.magFilter = THREE.NearestFilter; t.minFilter = THREE.LinearFilter; }
+  return t;
+}
+
+function buildScene() {
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.domElement.className = "gl";
+  stage.prepend(renderer.domElement);
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0f1420);
+  camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
+  controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true; controls.dampingFactor = 0.08;
+  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const dl = new THREE.DirectionalLight(0xffffff, 0.55); dl.position.set(20, 40, 60); scene.add(dl);
+
+  // 段のガイド線
+  const xmax = Math.max(...order.map(id => blocks[id].x)) + 10;
+  for (let r = 0; r <= 5; r++) {
+    const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-10, ROW_Y[r], -4), new THREE.Vector3(xmax, ROW_Y[r], -4)]);
+    scene.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x273046 })));
+    const el = document.createElement("div"); el.className = "lbl row";
+    const H = 640 / 2 ** r;
+    el.textContent = r === 0 ? "640×640" : `${r >= 3 ? "P" + r + " · " : ""}1/${2 ** r} · ${H}×${H}`;
+    labelsEl.appendChild(el); rowLabels.push({ el, pos: new THREE.Vector3(-8, ROW_Y[r], 0) });
+  }
+
+  for (const id of order) {
+    const b = blocks[id]; const group = new THREE.Group(); group.position.set(b.x, b.y, 0);
+    const kcol = b.kind === "out" ? 0xffffff : KIND[b.kind].color;
+    const mats = [];
+    // concat は入力ごとに色を分けて奥行き方向に積む
+    const parts = b.kind === "concat" ? srcOf[id].map(s => ({ C: blocks[s].C, color: KIND[blocks[s].kind].color })) : [{ C: b.C, color: kcol }];
+    const tot = parts.reduce((s, p) => s + p.C, 0);
+    let z = b.thick / 2;
+    const front = new THREE.MeshBasicMaterial({ color: 0x222833, transparent: true });
+    mats.push(front);
+    parts.forEach((p, k) => {
+      const d = b.thick * p.C / tot;
+      const side = new THREE.MeshLambertMaterial({ map: stripeTex(Math.round(p.C / 8), false, hex(p.color)), transparent: true });
+      const top = new THREE.MeshLambertMaterial({ map: stripeTex(Math.round(p.C / 8), true, hex(p.color)), transparent: true });
+      const back = new THREE.MeshLambertMaterial({ color: p.color, transparent: true });
+      mats.push(side, top, back);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(b.side, b.side, d), [side, side, top, top, k === 0 ? front : back, back]);
+      m.position.z = z - d / 2; z -= d; group.add(m);
+    });
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(b.side, b.side, b.thick)),
+      new THREE.LineBasicMaterial({ color: kcol, transparent: true }));
+    group.add(edges);
+    scene.add(group);
+    faceTexture(b).then(t => { front.map = t; front.color.set(0xffffff); front.needsUpdate = true; }).catch(() => {});
+    const el = document.createElement("div"); el.className = "lbl";
+    el.innerHTML = b.kind === "out" ? `<b>最終出力</b> ${D.boxes.length} 個の箱` : `<b>${b.title}</b> ${b.C}×${b.H}×${b.H}`;
+    labelsEl.appendChild(el);
+    meshes[id] = { group, mats, edges, el, top: new THREE.Vector3(b.x, b.y + b.side / 2 + 0.3, b.thick / 2) };
+  }
+
+  // 接続線（スキップ接続は手前に弧を描く）と流れる粒
+  const dotGeo = new THREE.SphereGeometry(0.16, 10, 10);
+  for (const [a, c, skip] of links) {
+    const A = blocks[a], B = blocks[c];
+    const p0 = new THREE.Vector3(A.x + A.side / 2, A.y, 0), p1 = new THREE.Vector3(B.x - B.side / 2, B.y, 0);
+    let curve;
+    if (skip) {
+      const lift = 3 + Math.abs(p1.x - p0.x) * 0.06;
+      curve = new THREE.CubicBezierCurve3(new THREE.Vector3(A.x, A.y - A.side / 2, -A.thick / 2), new THREE.Vector3(A.x, A.y - A.side / 2 - lift, -A.thick / 2 - 4),
+        new THREE.Vector3(B.x, B.y - B.side / 2 - lift, -B.thick / 2 - 4), new THREE.Vector3(B.x, B.y - B.side / 2, -B.thick / 2));
+    } else {
+      const mx = (p0.x + p1.x) / 2;
+      curve = new THREE.CubicBezierCurve3(p0, new THREE.Vector3(mx, p0.y, 0), new THREE.Vector3(mx, p1.y, 0), p1);
+    }
+    const mat = new THREE.MeshBasicMaterial({ color: skip ? 0x5fb3c9 : 0x56627c, transparent: true });
+    scene.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 40, skip ? 0.07 : 0.05, 6), mat));
+    const dot = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: 0xf2a541, transparent: true }));
+    scene.add(dot);
+    flows.push({ a, c, curve, mat, dot, phase: Math.random() });
+  }
+
+  const legend = document.getElementById("legend");
+  legend.innerHTML = Object.values(KIND).map(k => `<span><i style="background:${hex(k.color)}"></i>${k.name}</span>`).join("") + `<span><i style="background:#5fb3c9;height:3px"></i>近道（スキップ接続）</span>`;
+  new ResizeObserver(resize).observe(stage); resize();
+  renderer.setAnimationLoop(tick);
+}
+const rowLabels = [], flows = [];
+function resize() {
+  const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+
+/* フォーカスと視点の移動 */
+let focusSet = new Set(order), tween = null;
+function setFocus(ids, fly = true) {
+  focusSet = new Set(ids);
+  for (const id of order) {
+    const on = focusSet.has(id), m = meshes[id];
+    for (const mat of m.mats) { mat.opacity = on ? 1 : 0.13; mat.depthWrite = on; }
+    m.edges.material.opacity = on ? 0.95 : 0.15;
+  }
+  for (const f of flows) { const on = focusSet.has(f.a) && focusSet.has(f.c); f.mat.opacity = on ? 0.9 : 0.12; f.dot.visible = on; }
+  if (fly) flyTo(ids);
+}
+function flyTo(ids) {
+  const box = new THREE.Box3();
+  for (const id of ids) { const b = blocks[id]; box.expandByPoint(new THREE.Vector3(b.x - b.side / 2, b.y - b.side / 2, -b.thick / 2)); box.expandByPoint(new THREE.Vector3(b.x + b.side / 2, b.y + b.side / 2, b.thick / 2)); }
+  const ctr = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  const fov = camera.fov * Math.PI / 180;
+  const fitH = size.y / 2 / Math.tan(fov / 2), fitW = size.x / 2 / Math.tan(fov / 2) / camera.aspect;
+  const dist = Math.max(Math.max(fitH, fitW) * (ids.length > 20 ? 1.0 : 1.3) + size.z + 4, 22);
+  const dir = new THREE.Vector3(0.28, 0.22, 1).normalize();
+  const toPos = ctr.clone().add(dir.multiplyScalar(dist));
+  if (reduceMotion) { camera.position.copy(toPos); controls.target.copy(ctr); return; }
+  tween = { t0: performance.now(), dur: 1000, p0: camera.position.clone(), q0: controls.target.clone(), p1: toPos, q1: ctr };
+}
+const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function project(p, el, show) {
+  const q = p.clone().project(camera);
+  if (!show || q.z > 1) { el.hidden = true; return; }
+  el.hidden = false;
+  el.style.left = ((q.x + 1) / 2 * stage.clientWidth) + "px";
+  el.style.top = ((1 - q.y) / 2 * stage.clientHeight) + "px";
+}
+function tick(now) {
+  if (tween) {
+    const u = Math.min(1, (now - tween.t0) / tween.dur), e = ease(u);
+    camera.position.lerpVectors(tween.p0, tween.p1, e); controls.target.lerpVectors(tween.q0, tween.q1, e);
+    if (u >= 1) tween = null;
+  }
+  controls.update();
+  const speed = reduceMotion ? 0 : 0.00035;
+  for (const f of flows) if (f.dot.visible) f.dot.position.copy(f.curve.getPoint((now * speed + f.phase) % 1));
+  renderer.render(scene, camera);
+  const few = focusSet.size <= 9;
+  for (const id of order) project(meshes[id].top, meshes[id].el, few && focusSet.has(id));
+  for (const r of rowLabels) project(r.pos, r.el, true);
+}
+
+/* ---------- 解説パネル ---------- */
+const stepsEl = document.getElementById("steps"), bodyEl = document.getElementById("body");
+CHAPTERS.forEach((c, i) => {
+  const b = document.createElement("button"); b.type = "button"; b.textContent = c.label; b.id = "step-" + c.key;
+  b.onclick = () => go(i); stepsEl.appendChild(b);
+});
+let cur = -1;
+function go(i, fromHash = false) {
+  i = Math.max(0, Math.min(CHAPTERS.length - 1, i));
+  if (i === cur) return; cur = i;
+  const c = CHAPTERS[i];
+  [...stepsEl.children].forEach(b => b.removeAttribute("aria-current"));
+  stepsEl.children[i].setAttribute("aria-current", "step");
+  bodyEl.innerHTML = c.html(); bodyEl.scrollTop = 0;
+  document.getElementById("prev").disabled = i === 0;
+  document.getElementById("next").disabled = i === CHAPTERS.length - 1;
+  if (!fromHash) { try { history.replaceState(null, "", "#" + c.key); } catch (e) {} }
+  fillFigures();
+  if (gl && camera) setFocus(c.focus);
+}
+function sq(c) { c.width = c.height = 640; return c; }
+async function fillFigures() {
+  for (const c of bodyEl.querySelectorAll("canvas[data-gray]")) colorized(L[+c.dataset.layer].ch[+c.dataset.gray].img, c);
+  for (const c of bodyEl.querySelectorAll("canvas[data-mean]")) colorized(L[+c.dataset.mean].mean, c);
+  for (const c of bodyEl.querySelectorAll("canvas[data-heat]")) overlay(c, D.levels[+c.dataset.heat].heat, 0.7, 320);
+  for (const c of bodyEl.querySelectorAll("canvas[data-attn]")) {
+    overlay(c, D.attn.maps[+c.dataset.attn], 0.75, 320).then(g => {
+      const s = 320 / D.attn.W; g.strokeStyle = "#fff"; g.lineWidth = 2; g.strokeRect(D.attn.qx * s, D.attn.qy * s, s, s);
+    });
+  }
+  const fi = bodyEl.querySelector("#fig-input"); if (fi) overlay(fi, null);
+  const fc = bodyEl.querySelector("#fig-cand");
+  if (fc) overlay(fc, null, 0, 320).then(g => { g.globalAlpha = 0.55; drawBoxes(g, D.cands, 0.5, 1.5, false); g.globalAlpha = 1; });
+  const ff = bodyEl.querySelector("#fig-final"); if (ff) overlay(ff, null, 0, 320).then(g => drawBoxes(g, D.boxes, 0.5, 2));
+  const svg = bodyEl.querySelector("#dfl-svg"); if (svg) drawDfl(svg);
+  const fd = bodyEl.querySelector("#fig-dfl");
+  if (fd) overlay(fd, null).then(g => {
+    const s = dfl.stride, cx = (dfl.gx + 0.5) * s, cy = (dfl.gy + 0.5) * s, [l, t, r, b] = dfl.expect.map(e => e * s);
+    g.strokeStyle = "rgba(242,165,65,.95)"; g.lineWidth = 3; g.strokeRect(cx - l, cy - t, l + r, t + b);
+    g.strokeStyle = "#fff"; g.lineWidth = 2; g.setLineDash([8, 6]);
+    g.beginPath(); g.moveTo(cx - l, cy); g.lineTo(cx + r, cy); g.moveTo(cx, cy - t); g.lineTo(cx, cy + b); g.stroke(); g.setLineDash([]);
+    g.strokeStyle = "rgba(255,255,255,.5)"; g.lineWidth = 1; g.strokeRect(dfl.gx * s, dfl.gy * s, s, s);
+    g.fillStyle = "#fff"; g.beginPath(); g.arc(cx, cy, 6, 0, 7); g.fill();
+    g.font = "600 20px JetBrains Mono, monospace";
+    [["左", cx - l / 2, cy - 8], ["右", cx + r / 2, cy - 8], ["上", cx + 8, cy - t / 2], ["下", cx + 8, cy + b / 2]].forEach(([k, x, y]) => { g.fillStyle = "#10141f"; g.fillText(k, x + 1, y + 1); g.fillStyle = "#fff"; g.fillText(k, x, y); });
+  });
+}
+function drawDfl(svg) {
+  const names = ["左", "上", "右", "下"], W = 170, Hh = 92, pad = 14;
+  let s = "";
+  dfl.probs.forEach((p, k) => {
+    const ox = (k % 2) * (W + 20), oy = Math.floor(k / 2) * (Hh + 22) + 4;
+    const bw = (W - 4) / 16, mx = Math.max(...p);
+    s += `<text x="${ox}" y="${oy + 10}" fill="#e4e8f1" font-size="11" font-family="JetBrains Mono, monospace">${names[k]} · 期待値 ${dfl.expect[k].toFixed(2)}</text>`;
+    p.forEach((v, j) => { const h = (v / mx) * (Hh - 30); s += `<rect x="${ox + j * bw}" y="${oy + Hh - 8 - h}" width="${bw - 1.5}" height="${h}" fill="#5fb3c9" opacity="${0.35 + 0.65 * v / mx}"></rect>`; });
+    const ex = ox + (dfl.expect[k] + 0.5) * bw;
+    s += `<line x1="${ex}" x2="${ex}" y1="${oy + pad}" y2="${oy + Hh - 8}" stroke="#f2a541" stroke-width="2"></line>`;
+    s += `<text x="${ox}" y="${oy + Hh + 4}" fill="#8d97ad" font-size="9" font-family="JetBrains Mono, monospace">0</text><text x="${ox + 15 * bw}" y="${oy + Hh + 4}" fill="#8d97ad" font-size="9" font-family="JetBrains Mono, monospace">15</text>`;
+  });
+  svg.innerHTML = s;
+}
+document.getElementById("prev").onclick = () => go(cur - 1);
+document.getElementById("next").onclick = () => go(cur + 1);
+document.getElementById("overview").onclick = () => { if (cur === 0) { if (gl) setFocus(order); } else go(0); };
+addEventListener("keydown", e => { if (e.target.closest("input,textarea")) return; if (e.key === "ArrowRight") go(cur + 1); if (e.key === "ArrowLeft") go(cur - 1); });
+function fromHash() { const k = location.hash.slice(1); const i = CHAPTERS.findIndex(c => c.key === k); return i < 0 ? 0 : i; }
+addEventListener("hashchange", () => go(fromHash(), true));
+
+if (gl) { buildScene(); camera.position.set(60, -10, 260); controls.target.set(60, -10, 0); }
+go(fromHash(), true);
+</script>
