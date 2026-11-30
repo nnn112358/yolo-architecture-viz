@@ -247,7 +247,7 @@ const CHAPTERS = [
       <div class="stat"><div class="v">84×8400</div><div class="k">出力（4 座標＋80 クラス）×候補</div></div>
       <div class="stat"><div class="v">${D.candidates} → ${D.boxes.length}</div><div class="k">確信度 0.25 以上の候補 → NMS 後</div></div>
     </div>
-    <p>LLM の可視化ではトークンが縦に流れていきました。YOLO では流れるのは「画像の格子」です。格子のマス目がだんだん粗くなり、1 マスが担当する範囲が広がっていく、という見方をすると全体がつかみやすくなります。</p>` },
+    <p>流れていくのは「画像の格子」です。格子のマス目がだんだん粗くなり、1 マスが担当する範囲が広がっていく、という見方をすると全体がつかみやすくなります。</p>` },
 
   { key: "input", label: "入力", focus: ["in"], html: () => `
     <p class="eyebrow">Input · 3×640×640</p><h2>画像は 3 枚の数値の板</h2>
@@ -291,8 +291,8 @@ const CHAPTERS = [
     ${chGrid(9)}` },
 
   { key: "psa", label: "C2PSA", focus: ["L10"], html: () => `
-    <p class="eyebrow">#10 · C2PSA</p><h2>ここだけ、LLM と同じ自己注意</h2>
-    <p>YOLO11 で新しく入ったブロックです。20×20 の特徴マップを <b>400 個のトークン</b>として並べ、LLM と同じ Q·K·V の自己注意をかけます。各マスが、画像全体のどのマスの情報を集めるかを自分で決めます。</p>
+    <p class="eyebrow">#10 · C2PSA</p><h2>ここだけ、自己注意で画像全体を見渡す</h2>
+    <p>YOLO11 で新しく入ったブロックです。20×20 の特徴マップを <b>400 個のトークン</b>として並べ、Q·K·V の自己注意をかけます。各マスが、画像全体のどのマスの情報を集めるかを自分で決めます。</p>
     ${flow(["+入力 256×20×20", "↓", "Conv 1×1 · 256→256", "↓", ["split 128 (そのまま)", "split 128"], ["", "*Attention: 2 heads · key 32 · value 64"], ["", "↓ +残差"], ["", "FFN 128→256→128 (+残差)"], "↓", "Concat → Conv 1×1 · 256→256"])}
     <p>注意をかけるのはチャンネルの半分だけです（C2 構造）。トークン 400 個なら注意行列は 400×400 で済むので、解像度が最も低いこの段に置かれています。V には 3×3 の depthwise 畳み込みを足して、位置の情報を補っています。</p>
     <figure><div class="grid2">${D.attn.maps.map((_, h) => `<div><canvas data-attn="${h}"></canvas>head ${h + 1}</div>`).join("")}</div>
