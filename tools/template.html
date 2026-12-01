@@ -82,6 +82,25 @@ table.t td:first-child, table.t th:first-child { text-align: left; }
 .hint button { font: 500 11px var(--font-mono); color: var(--fg); background: rgba(21, 27, 41, .9); border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; cursor: pointer; pointer-events: auto; }
 .legend { position: absolute; left: 12px; top: 10px; display: flex; flex-wrap: wrap; gap: 4px 10px; font: 11px var(--font-mono); color: var(--muted); max-width: calc(100% - 24px); }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.lbl.unit { transform: translate(-50%, -100%); font-size: 10px; padding: 0 4px; color: var(--fg); }
+.lbl.unit span { color: var(--muted); display: none; }
+.lbl.unit.on span { display: inline; }
+.lbl.unit.on { border-color: var(--accent); color: var(--accent); z-index: 2; }
+.back { font: 500 12.5px var(--font-body); background: transparent; color: var(--struct); border: 1px solid var(--line); border-radius: 5px; padding: 3px 10px; margin: 6px 0 4px; cursor: pointer; }
+.legend2 { display: flex; flex-wrap: wrap; gap: 4px 10px; font: 11px var(--font-mono); color: var(--muted); margin: 8px 0; }
+.legend2 i, .ops .oh i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; flex: none; }
+ol.ops { list-style: none; margin: 8px 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+ol.ops li { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 11.5px var(--font-mono); min-width: 0; cursor: pointer; }
+ol.ops li.on, ol.ops li:hover, ol.ops li:focus-visible { border-color: var(--accent); outline: none; }
+ol.ops .oh { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+ol.ops .oh b { color: var(--fg); font-weight: 600; }
+ol.ops .path { color: var(--struct); background: none; border: 0; padding: 0; }
+ol.ops .fn { color: var(--muted); overflow-wrap: anywhere; }
+ol.ops .fn code { color: var(--accent); background: none; border: 0; padding: 0; }
+ol.ops .fn em { font-style: normal; color: var(--fg); }
+ol.ops .io { color: var(--muted); overflow-wrap: anywhere; }
+ol.ops .src { margin-top: 2px; color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; }
+ol.ops .src code { display: block; margin-top: 1px; color: var(--fg); white-space: pre-wrap; }
 .err { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 20px; text-align: center; }
 @media (max-width: 760px) {
   body { overflow: auto; }
@@ -116,7 +135,7 @@ table.t td:first-child, table.t th:first-child { text-align: left; }
   <section class="stage" id="stage" aria-label="3D モデル">
     <div class="legend" id="legend"></div>
     <div class="labels" id="labels"></div>
-    <div class="hint"><span>ドラッグで回転 · ホイールでズーム · ←→ で章移動</span><button id="overview" type="button">全体を見る</button></div>
+    <div class="hint"><span>ブロックをクリックで中身を展開 · ドラッグで回転 · ホイールでズーム</span><button id="overview" type="button">全体を見る</button></div>
   </section>
 </div>
 
@@ -125,6 +144,7 @@ table.t td:first-child, table.t th:first-child { text-align: left; }
 <script>
 const SAMPLE = /*__DATA__*/;
 const CAN_INFER = /*__CAN_INFER__*/true;
+const OPS = /*__OPS__*/;
 let D = SAMPLE, L = D.layers;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -257,6 +277,7 @@ const CHAPTERS = [
     <p class="eyebrow">Overview</p><h2>画像 1 枚が「箱のリスト」になるまで</h2>
     <p>右の 3D は YOLO11n の全 23 層です。1 つのブロックが 1 つの特徴マップ（テンソル）で、<b>正面の面の大きさ＝縦横の解像度</b>、<b>奥行き＝チャンネル数</b>を表します。正面の模様は、${srcName()}を実際に流したときのその層の反応です。</p>
     <p>左から右へ処理が進みます。上の段ほど解像度が高く、下の段ほど粗くなります。前半（バックボーン）で段を下りながら意味を濃縮し、後半（ネック）で段を上り下りして解像度の違う情報を混ぜ、最後に 3 つの段それぞれで箱を予測します。</p>
+    <p><b>ブロックをクリックすると、中身が PyTorch の演算単位に展開されます。</b>各演算に、<code>model.2.m.0.cv1</code> のようなモジュールのパス、<code>torch.conv2d</code> などの関数名、ultralytics のソースの行が付きます。</p>
     <div class="stats">
       <div class="stat"><div class="v">${(D.total_params / 1e6).toFixed(2)}M</div><div class="k">パラメータ数</div></div>
       <div class="stat"><div class="v">3×640×640</div><div class="k">入力テンソル</div></div>
@@ -430,6 +451,7 @@ function buildScene() {
       mats.push(side, top, back);
       const m = new THREE.Mesh(new THREE.BoxGeometry(b.side, b.side, d), [side, side, top, top, k === 0 ? front : back, back]);
       m.position.z = z - d / 2; z -= d; group.add(m);
+      m.userData.blockId = id; pickables.push(m);
     });
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(b.side, b.side, b.thick)),
       new THREE.LineBasicMaterial({ color: kcol, transparent: true }));
@@ -467,9 +489,10 @@ function buildScene() {
   const legend = document.getElementById("legend");
   legend.innerHTML = Object.values(KIND).map(k => `<span><i style="background:${hex(k.color)}"></i>${k.name}</span>`).join("") + `<span><i style="background:#5fb3c9;height:3px"></i>近道（スキップ接続）</span>`;
   new ResizeObserver(resize).observe(stage); resize();
+  setupPicking();
   renderer.setAnimationLoop(tick);
 }
-const rowLabels = [], flows = [];
+const rowLabels = [], flows = [], pickables = [];
 function resize() {
   const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -490,11 +513,14 @@ function setFocus(ids, fly = true) {
 function flyTo(ids) {
   const box = new THREE.Box3();
   for (const id of ids) { const b = blocks[id]; box.expandByPoint(new THREE.Vector3(b.x - b.side / 2, b.y - b.side / 2, -b.thick / 2)); box.expandByPoint(new THREE.Vector3(b.x + b.side / 2, b.y + b.side / 2, b.thick / 2)); }
+  flyToBox(box, new THREE.Vector3(0.28, 0.22, 1), ids.length > 20 ? 1.0 : 1.3);
+}
+function flyToBox(box, dirV, k = 1.15) {
   const ctr = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
   const fov = camera.fov * Math.PI / 180;
   const fitH = size.y / 2 / Math.tan(fov / 2), fitW = size.x / 2 / Math.tan(fov / 2) / camera.aspect;
-  const dist = Math.max(Math.max(fitH, fitW) * (ids.length > 20 ? 1.0 : 1.3) + size.z + 4, 22);
-  const dir = new THREE.Vector3(0.28, 0.22, 1).normalize();
+  const dist = Math.max(Math.max(fitH, fitW) * k + size.z + 4, 22);
+  const dir = dirV.clone().normalize();
   const toPos = ctr.clone().add(dir.multiplyScalar(dist));
   if (reduceMotion) { camera.position.copy(toPos); controls.target.copy(ctr); return; }
   tween = { t0: performance.now(), dur: 1000, p0: camera.position.clone(), q0: controls.target.clone(), p1: toPos, q1: ctr };
@@ -518,7 +544,8 @@ function tick(now) {
   for (const f of flows) if (f.dot.visible) f.dot.position.copy(f.curve.getPoint((now * speed + f.phase) % 1));
   renderer.render(scene, camera);
   const few = focusSet.size <= 9;
-  for (const id of order) project(meshes[id].top, meshes[id].el, few && focusSet.has(id));
+  for (const id of order) project(meshes[id].top, meshes[id].el, few && focusSet.has(id) && !insp);
+  if (insp) for (const n of insp.nodes) project(n.top, n.el, true);
   for (const r of rowLabels) project(r.pos, r.el, true);
 }
 
@@ -531,7 +558,8 @@ CHAPTERS.forEach((c, i) => {
 let cur = -1;
 function go(i, fromHash = false) {
   i = Math.max(0, Math.min(CHAPTERS.length - 1, i));
-  if (i === cur) return; cur = i;
+  if (i === cur && !insp) return; cur = i;
+  if (gl && camera) closeInspector();
   const c = CHAPTERS[i];
   [...stepsEl.children].forEach(b => b.removeAttribute("aria-current"));
   stepsEl.children[i].setAttribute("aria-current", "step");
@@ -589,6 +617,187 @@ document.getElementById("overview").onclick = () => { if (cur === 0) { if (gl) s
 addEventListener("keydown", e => { if (e.target.closest("input,textarea")) return; if (e.key === "ArrowRight") go(cur + 1); if (e.key === "ArrowLeft") go(cur - 1); });
 function fromHash() { const k = location.hash.slice(1); const i = CHAPTERS.findIndex(c => c.key === k); return i < 0 ? 0 : i; }
 addEventListener("hashchange", () => go(fromHash(), true));
+
+/* ---------- ブロックの中身（PyTorch 演算）の展開 ---------- */
+const UG = {
+  conv:  { c: 0x5b7bd5, n: "Conv2d (+BN+SiLU)" },
+  cat:   { c: 0xb9c2d3, n: "分割・連結" },
+  shape: { c: 0x7d8799, n: "形の変更" },
+  math:  { c: 0x52b788, n: "四則演算" },
+  pool:  { c: 0x9a6fd6, n: "プーリング" },
+  attn:  { c: 0xd8607f, n: "行列積・softmax" },
+  act:   { c: 0xf2a541, n: "sigmoid" },
+  io:    { c: 0x3a4560, n: "入力" },
+};
+const GROUP_OF = { conv: "conv", chunk: "cat", split: "cat", cat: "cat", view: "shape", reshape: "shape", transpose: "shape", unsqueeze: "shape",
+  interpolate: "shape", add: "math", sub: "math", mul: "math", div: "math", max_pool2d: "pool", matmul: "attn", softmax: "attn", sigmoid: "act" };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const dimsTxt = s => Array.isArray(s[0]) ? s.map(dimsTxt).join(" , ") : s.join("×");
+function convInfo(r) {
+  const n = re => (re.exec(r) || [])[1];
+  return { k: +n(/kernel_size=\((\d+)/), s: +n(/stride=\((\d+)/), g: +(n(/groups=(\d+)/) || 1), cin: +n(/^Conv2d\((\d+)/), cout: +n(/^Conv2d\(\d+, (\d+)/) };
+}
+function unitLabel(u) {
+  const o = u.ops[0];
+  if (u.kind === "conv") { const c = convInfo(o.repr); return `${u.ops.length > 1 ? "Conv" : "Conv2d"} ${c.k}×${c.k}${c.s > 1 ? " s" + c.s : ""}${c.g > 1 ? " dw" : ""}`; }
+  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", max_pool2d: "max_pool2d", interpolate: "interpolate ×2", matmul: "@ matmul" })[u.kind] || u.kind;
+}
+function shortRepr(r) {
+  if (r.startsWith("BatchNorm2d")) return "nn." + r.replace(/, eps=.*\)$/, ")");
+  if (r.startsWith("SiLU")) return "nn.SiLU()";
+  return "nn." + r;
+}
+function unitSize(shape) {
+  const s = Array.isArray(shape[0]) ? shape[0] : shape, d = s.slice(1);
+  const f = n => Math.min(6.5, Math.max(0.35, 0.8 * Math.sqrt(n / 10))), t = n => Math.min(4.5, Math.max(0.25, 0.2 * Math.sqrt(n)));
+  if (d.length === 3) return { w: f(d[2]), h: f(d[1]), d: t(d[0]) };
+  if (d.length === 4) return { w: f(d[3]), h: f(d[2]), d: t(d[0] * d[1]) };
+  if (d.length === 2) return { w: f(d[1]), h: f(d[0]), d: 0.3 };
+  return { w: 0.6, h: 0.6, d: 0.6 };
+}
+const layerOfBlock = id => id[0] === "L" ? +id.slice(1) : id[0] === "D" ? 23 : null;
+const blocksOfLayer = l => l === 23 ? ["D0", "D1", "D2"] : ["L" + l];
+const NOTES = {
+  9: "max_pool2d が 6 回あるのは、ultralytics が CPU では 5×5 の最大値プーリングを 1×5 と 5×1 の 2 回に分けて計算するため（結果は 5×5 と同じ）。GPU では 3 回。",
+  10: "注意の部分は Attention.forward の中で view・split・transpose・@（matmul）・softmax を直接呼んでいる。nn.MultiheadAttention は使っていない。",
+  23: "後半の view → transpose → softmax → Conv2d（重み固定の DFL）→ … → sigmoid → cat は推論時だけ走る後処理。箱の 16 段階の分布を距離に直し、アンカー位置から xywh に変換している。",
+};
+
+let insp = null;
+function closeInspector() {
+  if (!insp) return;
+  insp.group.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  scene.remove(insp.group);
+  insp.nodes.forEach(n => n.el.remove());
+  insp = null;
+}
+function openInspector(layer) {
+  const units = OPS[layer]; if (!units) return;
+  closeInspector();
+  // 入力ノード（ブロックの外から来るテンソル）と演算ノード
+  const nodes = [], inKey = {};
+  for (const u of units) if (u.srcs.includes(-1)) {
+    const s = u.ops[0].ins[0] || [], k = s.join("x");
+    if (!(k in inKey)) { inKey[k] = nodes.length; nodes.push({ io: true, shape: s, srcs: [], label: s.length === 4 ? "入力" : "バッファ", group: "io" }); }
+    u._in = inKey[k];
+  }
+  const base = nodes.length;
+  units.forEach(u => nodes.push({ u, shape: u.out, srcs: u.srcs.map(s => s === -1 ? u._in : base + s), label: unitLabel(u), group: GROUP_OF[u.kind] || "shape" }));
+  nodes.forEach(n => { n.depth = n.srcs.length ? 1 + Math.max(...n.srcs.map(s => nodes[s].depth)) : 0; n.size = unitSize(n.shape); });
+  // 箱の大きさはブロック内の最大を 3 にそろえ、7 列ごとに折り返して並べる
+  const mx = Math.max(...nodes.map(n => Math.max(n.size.w, n.size.h)));
+  nodes.forEach(n => { const k = 3 / mx; n.size = { w: Math.max(0.7, n.size.w * k), h: Math.max(0.7, n.size.h * k), d: Math.min(2.5, Math.max(0.3, n.size.d * k)) }; });
+  const PER = 7, cw = 7.2, ch = 4.6;
+  const cols = []; nodes.forEach(n => (cols[n.depth] ||= []).push(n));
+  const segs = Math.ceil(cols.length / PER), segRows = [];
+  for (let g = 0; g < segs; g++) segRows[g] = Math.max(...cols.slice(g * PER, g * PER + PER).map(c => (c || []).length));
+  const segTop = [0]; for (let g = 1; g < segs; g++) segTop[g] = segTop[g - 1] - (segRows[g - 1] * ch + 3);
+  const totalH = -segTop[segs - 1] + segRows[segs - 1] * ch, nCol = Math.min(PER, cols.length);
+  const bid = blocksOfLayer(layer), B = blocks[bid[0]];
+  const cx = B.x, cy = (layer === 23 ? blocks.D1.y : B.y) + totalH / 2, Z = 18;
+  const group = new THREE.Group(); scene.add(group);
+  const box = new THREE.Box3();
+  cols.forEach((col, d) => col.forEach((n, k) => {
+    const g0 = Math.floor(d / PER), dc = d % PER;
+    n.pos = new THREE.Vector3(cx + (dc - (nCol - 1) / 2) * cw, cy + segTop[g0] - (segRows[g0] - col.length) * ch / 2 - k * ch - ch / 2, Z);
+    const g = UG[n.group];
+    const mat = new THREE.MeshLambertMaterial({ color: g.c, transparent: true, opacity: n.io ? 0.55 : 1 });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(n.size.w, n.size.h, n.size.d), mat);
+    mesh.position.copy(n.pos); mesh.userData.node = nodes.indexOf(n); group.add(mesh);
+    const edge = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), new THREE.LineBasicMaterial({ color: 0xe4e8f1, transparent: true, opacity: 0.35 }));
+    edge.position.copy(n.pos); group.add(edge);
+    n.mesh = mesh; n.edge = edge;
+    n.top = n.pos.clone().add(new THREE.Vector3(0, n.size.h / 2 + 0.15, n.size.d / 2));
+    const el = document.createElement("div"); el.className = "lbl unit";
+    el.innerHTML = `${esc(n.label)} <span>${dimsTxt(n.shape.length ? n.shape : ["?"])}</span>`;
+    labelsEl.appendChild(el); n.el = el;
+    box.expandByPoint(n.pos.clone().add(new THREE.Vector3(-cw / 2, -ch / 2, -2))); box.expandByPoint(n.pos.clone().add(new THREE.Vector3(cw / 2, ch / 2, 2)));
+  }));
+  for (const n of nodes) for (const s of n.srcs) {
+    const a = nodes[s], p0 = a.pos.clone().add(new THREE.Vector3(a.size.w / 2, 0, 0)), p1 = n.pos.clone().add(new THREE.Vector3(-n.size.w / 2, 0, 0));
+    const back = p1.x < p0.x;
+    const m1 = back ? p0.x + 2 : (p0.x + p1.x) / 2, m2 = back ? p1.x - 2 : (p0.x + p1.x) / 2;
+    const curve = new THREE.CubicBezierCurve3(p0, new THREE.Vector3(m1, p0.y, Z + (back ? 1.5 : 0)), new THREE.Vector3(m2, p1.y, Z + (back ? 1.5 : 0)), p1);
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.05, 5), new THREE.MeshBasicMaterial({ color: 0x8d97ad, transparent: true, opacity: 0.7 })));
+  }
+  // 背板（後ろの層と見分けるため）
+  const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(size.x, size.y), new THREE.MeshBasicMaterial({ color: 0x131a28, transparent: true, opacity: 0.93, depthWrite: false }));
+  plate.position.set(c.x, c.y, Z - 3); group.add(plate);
+  const frame = new THREE.LineSegments(new THREE.EdgesGeometry(plate.geometry), new THREE.LineBasicMaterial({ color: 0xf2a541, transparent: true, opacity: 0.5 }));
+  frame.position.copy(plate.position); group.add(frame);
+  insp = { layer, nodes, group, sel: -1 };
+  setFocus(bid, false);
+  flyToBox(box, new THREE.Vector3(0.06, 0.05, 1), 1.02);
+  renderInspector();
+}
+function renderInspector() {
+  const { layer, nodes } = insp, units = OPS[layer];
+  const type = layer === 23 ? "Detect" : L[layer].type;
+  const nOps = units.reduce((s, u) => s + u.ops.length, 0), params = units.reduce((s, u) => s + u.params, 0);
+  const cls = units.flatMap(u => u.ops).map(o => o.site || o.code).find(c => c && !c.file.endsWith("conv.py")) || units[0].ops[0].code;
+  const nConv = units.filter(u => u.kind === "conv").length;
+  bodyEl.innerHTML = `
+    <button class="back" id="back" type="button">← 章の解説に戻る</button>
+    <p class="eyebrow">#${layer} · ${type} · PyTorch の演算</p><h2>${type} の中身</h2>
+    <p>このブロックの順伝播で、PyTorch の演算が <b>${nOps} 回</b>呼ばれます。3D の小さな箱が各演算の出力テンソルで、線がテンソルの受け渡しです。パラメータは ${fmt(params)} 個。</p>
+    ${nConv ? `<p class="sub">「Conv」と書いた箱は ultralytics の <code>Conv</code> モジュールで、<code>Conv.forward</code>（nn/modules/conv.py）の <code>self.act(self.bn(self.conv(x)))</code> により <code>torch.conv2d → F.batch_norm → F.silu</code> の 3 演算をまとめて実行します。</p>` : ""}
+    ${NOTES[layer] ? `<p class="sub">${NOTES[layer]}</p>` : ""}
+    <div class="legend2">${[...new Set(nodes.map(n => n.group))].map(g => `<span><i style="background:${hex(UG[g].c)}"></i>${UG[g].n}</span>`).join("")}</div>
+    <ol class="ops" id="ops">${nodes.map((n, i) => n.io ? "" : opRow(n, i)).join("")}</ol>
+    <p class="sub">ソースは ultralytics ${D.version}。行番号は手元のバージョンでずれることがあります。</p>`;
+  document.getElementById("back").onclick = () => { const i = cur; cur = -1; go(i, true); };
+  bodyEl.scrollTop = 0;
+  bodyEl.querySelectorAll("#ops li").forEach(li => {
+    li.addEventListener("mouseenter", () => selectNode(+li.dataset.n, false));
+    li.addEventListener("click", () => selectNode(+li.dataset.n, false));
+  });
+}
+function opRow(n, i) {
+  const u = n.u, src = u.kind === "conv" ? (u.ops[0].site || u.ops[0].code) : u.ops[0].code;
+  const path = u.kind === "conv" ? u.base : u.ops[0].path;
+  const ins = u.ops[0].ins;
+  const inTxt = u.kind === "conv" ? `${dimsTxt(ins[0])} · 重み ${dimsTxt(ins[1])}` : ins.map(dimsTxt).join(" , ");
+  return `<li data-n="${i}" tabindex="0">
+    <div class="oh"><i style="background:${hex(UG[n.group].c)}"></i><b>${esc(n.label)}</b><code class="path">${esc(path)}</code></div>
+    ${u.ops.map(o => `<div class="fn"><code>${o.op}</code>${o.repr ? ` <span>${esc(shortRepr(o.repr))}</span>` : ""}${o.params ? ` <em>${fmt(o.params)} params</em>` : ""}</div>`).join("")}
+    <div class="io">${inTxt} → <span class="shape">${dimsTxt(u.out)}</span></div>
+    ${src ? `<div class="src"><span>${esc(src.file)}:${src.line}</span><code>${esc(src.text)}</code></div>` : ""}
+  </li>`;
+}
+function selectNode(i, scroll) {
+  if (!insp) return;
+  insp.nodes.forEach((n, k) => { n.edge.material.opacity = k === i ? 1 : 0.35; n.edge.material.color.set(k === i ? 0xf2a541 : 0xe4e8f1); n.el.classList.toggle("on", k === i); });
+  insp.sel = i;
+  bodyEl.querySelectorAll("#ops li").forEach(li => li.classList.toggle("on", +li.dataset.n === i));
+  if (scroll) { const li = bodyEl.querySelector(`#ops li[data-n="${i}"]`); if (li) li.scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" }); }
+}
+// クリック判定（ドラッグとは区別する）
+function pick(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  const v = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  const rc = new THREE.Raycaster(); rc.setFromCamera(v, camera);
+  const objs = [...(insp ? insp.nodes.map(n => n.mesh) : []), ...pickables];
+  const hit = rc.intersectObjects(objs, false)[0];
+  return hit ? hit.object.userData : null;
+}
+function setupPicking() {
+  let down = null;
+  const el = renderer.domElement;
+  el.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; });
+  el.addEventListener("pointerup", e => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+    const h = pick(e); if (!h) return;
+    if (h.node !== undefined) selectNode(h.node, true);
+    else if (h.blockId) { const l = layerOfBlock(h.blockId); if (l !== null && (!insp || insp.layer !== l)) openInspector(l); }
+  });
+  let last = 0;
+  el.addEventListener("pointermove", e => {
+    if (e.buttons || performance.now() - last < 60) return; last = performance.now();
+    const h = pick(e);
+    el.style.cursor = h && (h.node !== undefined || (h.blockId && layerOfBlock(h.blockId) !== null)) ? "pointer" : "grab";
+  });
+}
 
 /* ---------- ブラウザ内推論（onnxruntime-web）: tools/extract.py と同じ計算 ---------- */
 const ORT_URL = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/";
