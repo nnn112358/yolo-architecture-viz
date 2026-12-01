@@ -91,10 +91,10 @@ for l in levels: l.pop("_box"); l.pop("_sc")
 A = attn_store["attn"]; H, W = attn_store["hw"]
 cx, cy = (best["xyxy"][0] + best["xyxy"][2]) / 2, (best["xyxy"][1] + best["xyxy"][3]) / 2
 q = int(cy // 32) * W + int(cx // 32)
-attn = dict(H=H, W=W, heads=A.shape[0], qx=int(cx // 32), qy=int(cy // 32),
+attn = dict(qname=best["name"], H=H, W=W, heads=A.shape[0], qx=int(cx // 32), qy=int(cy // 32),
             maps=[png_gray(A[h, q].view(H, W).numpy() ** 0.5, H) for h in range(A.shape[0])])
 
-data = dict(version=ultralytics.__version__, total_params=int(sum(p.numel() for p in model.parameters())),
+data = dict(sample=True, source="bus.jpg", orig=[img0.shape[1], img0.shape[0]], version=ultralytics.__version__, total_params=int(sum(p.numel() for p in model.parameters())),
             image=jpg(img), names={int(k): v for k, v in names.items()}, layers=layers, levels=levels,
             candidates=cand, cands=cands, boxes=boxes, dfl=dfl, attn=attn, out_shape=list(pred.shape))
 json.dump(data, open(OUT, "w"))

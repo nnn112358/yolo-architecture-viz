@@ -26,6 +26,13 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-body); f
 .panel h1 { font-size: 19px; margin: 0; letter-spacing: .02em; text-wrap: balance; }
 .panel h1 span { color: var(--accent); font-family: var(--font-mono); font-weight: 600; }
 .sub { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+.imgbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 10px; }
+.imgbar .pick, .imgbar button { font: 500 12.5px var(--font-body); background: #1d2537; color: var(--fg); border: 1px solid var(--accent); border-radius: 5px; padding: 3px 10px; cursor: pointer; }
+.imgbar button { border-color: var(--line); }
+.imgbar .pick:focus-within, .imgbar .pick:hover { background: #2a2416; }
+#status { color: var(--muted); font-size: 12px; min-width: 0; }
+#status.err { color: #ff8a8a; }
+.stage.drop::after { content: "ここに画像をドロップ"; position: absolute; inset: 12px; border: 2px dashed var(--accent); border-radius: 10px; display: grid; place-items: center; color: var(--accent); font-size: 16px; background: rgba(15,20,32,.6); pointer-events: none; }
 nav.steps { display: flex; flex-wrap: wrap; gap: 4px; padding-block: 10px; }
 nav.steps button { font: 500 12px var(--font-mono); background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; cursor: pointer; }
 nav.steps button:hover { color: var(--fg); border-color: var(--muted); }
@@ -93,6 +100,11 @@ table.t td:first-child, table.t th:first-child { text-align: left; }
     <header>
       <h1><span>YOLO11n</span> 解剖図</h1>
       <p class="sub">640×640 の画像 1 枚が 23 層を通って箱になるまで。数値はすべて実モデルで計算したもの。</p>
+      <div class="imgbar" id="imgbar">
+        <label class="pick" for="file">画像を選ぶ</label><input id="file" type="file" accept="image/*" hidden>
+        <button id="sample" type="button" hidden>サンプルに戻す</button>
+        <span id="status" role="status">または画像を右の画面にドロップ</span>
+      </div>
       <nav class="steps" id="steps" aria-label="章"></nav>
     </header>
     <div class="body" id="body"></div>
@@ -111,8 +123,9 @@ table.t td:first-child, table.t th:first-child { text-align: left; }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script>
-const D = /*__DATA__*/;
-const L = D.layers;
+const SAMPLE = /*__DATA__*/;
+const CAN_INFER = /*__CAN_INFER__*/true;
+let D = SAMPLE, L = D.layers;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* ---------- カラーマップ（紺→青緑→琥珀→白） ---------- */
@@ -183,10 +196,16 @@ const ROW_Y = (() => { const y = [0]; for (let r = 1; r <= 5; r++) y[r] = y[r - 
 const blocks = {};   // id -> {id, kind, H, C, x, y, side, thick, ...}
 const order = [];
 function addBlock(b) { blocks[b.id] = b; order.push(b.id); }
-addBlock({ id: "in", kind: "input", H: 640, C: 3, title: "入力画像", tex: { img: D.image } });
-for (const l of L) addBlock({ id: "L" + l.i, kind: kindOf(l.type), H: l.H, C: l.C, layer: l, title: `#${l.i} ${l.type}`, tex: { gray: l.ch[0].img } });
-D.levels.forEach((lv, k) => addBlock({ id: "D" + k, kind: "det", H: lv.H, C: 84, title: `Detect P${k + 3}`, tex: { heat: lv.heat }, level: lv }));
-addBlock({ id: "out", kind: "out", H: 640, C: 1, title: "最終出力", tex: { out: true } });
+addBlock({ id: "in", kind: "input", H: 640, C: 3, title: "入力画像" });
+for (const l of L) addBlock({ id: "L" + l.i, kind: kindOf(l.type), H: l.H, C: l.C, layer: l, title: `#${l.i} ${l.type}` });
+D.levels.forEach((lv, k) => addBlock({ id: "D" + k, kind: "det", H: lv.H, C: 84, title: `Detect P${k + 3}` }));
+addBlock({ id: "out", kind: "out", H: 640, C: 1, title: "最終出力" });
+function texOf(id) {
+  if (id === "in") return { img: D.image };
+  if (id === "out") return { out: true };
+  if (id[0] === "D") return { heat: D.levels[+id[1]].heat };
+  return { gray: D.layers[+id.slice(1)].ch[0].img };
+}
 
 // x 座標: 実行順に左から右へ。Detect の 3 本は同じ列。
 {
@@ -222,9 +241,9 @@ const fmt = n => n.toLocaleString("en-US");
 const shp = id => { const b = blocks[id]; return `${b.C}×${b.H}×${b.H}`; };
 const lay = i => L[i];
 const sumP = ids => ids.reduce((s, i) => s + L[i].params, 0);
-const lv = D.levels;
-const dfl = D.dfl;
-const best = D.boxes[0];
+let lv = D.levels, dfl = D.dfl;
+function syncAliases() { L = D.layers; lv = D.levels; dfl = D.dfl; }
+const srcName = () => D.sample ? "バスの写真" : "読み込んだ画像";
 
 function chGrid(i) {
   const l = L[i];
@@ -236,7 +255,7 @@ const flow = rows => `<div class="flow">${rows.map(r => r === "↓" ? `<div clas
 const CHAPTERS = [
   { key: "overview", label: "全体", focus: order, html: () => `
     <p class="eyebrow">Overview</p><h2>画像 1 枚が「箱のリスト」になるまで</h2>
-    <p>右の 3D は YOLO11n の全 23 層です。1 つのブロックが 1 つの特徴マップ（テンソル）で、<b>正面の面の大きさ＝縦横の解像度</b>、<b>奥行き＝チャンネル数</b>を表します。正面の模様は、バスの写真を実際に流したときのその層の反応です。</p>
+    <p>右の 3D は YOLO11n の全 23 層です。1 つのブロックが 1 つの特徴マップ（テンソル）で、<b>正面の面の大きさ＝縦横の解像度</b>、<b>奥行き＝チャンネル数</b>を表します。正面の模様は、${srcName()}を実際に流したときのその層の反応です。</p>
     <p>左から右へ処理が進みます。上の段ほど解像度が高く、下の段ほど粗くなります。前半（バックボーン）で段を下りながら意味を濃縮し、後半（ネック）で段を上り下りして解像度の違う情報を混ぜ、最後に 3 つの段それぞれで箱を予測します。</p>
     <div class="stats">
       <div class="stat"><div class="v">${(D.total_params / 1e6).toFixed(2)}M</div><div class="k">パラメータ数</div></div>
@@ -248,9 +267,9 @@ const CHAPTERS = [
 
   { key: "input", label: "入力", focus: ["in"], html: () => `
     <p class="eyebrow">Input · 3×640×640</p><h2>画像は 3 枚の数値の板</h2>
-    <p>元画像（810×1080）を縦横比を保ったまま 640×640 に縮め、余白を灰色で埋めます（レターボックス）。画素値は 0〜255 を 255 で割り、0〜1 の小数にします。</p>
+    <p>元画像（${D.orig[0]}×${D.orig[1]}）を縦横比を保ったまま 640×640 に縮め、余白を灰色で埋めます（レターボックス）。画素値は 0〜255 を 255 で割り、0〜1 の小数にします。</p>
     <p>テンソルとしては <span class="shape">3×640×640</span>。R・G・B の 3 枚の板が重なったもので、要素数は ${fmt(3 * 640 * 640)} 個です。</p>
-    <figure><canvas id="fig-input"></canvas><figcaption>モデルに入る 640×640 の画像。左右の灰色はレターボックスの余白。</figcaption></figure>` },
+    <figure><canvas id="fig-input"></canvas><figcaption>モデルに入る 640×640 の画像。灰色の帯はレターボックスの余白。</figcaption></figure>` },
 
   { key: "stem", label: "#0-1", focus: ["in", "L0", "L1"], html: () => `
     <p class="eyebrow">Stem · Conv ×2</p><h2>まず解像度を 1/4 に</h2>
@@ -276,7 +295,7 @@ const CHAPTERS = [
       <tr><td>P3（#3-4）</td><td>${shp("L4")}</td><td>8 px</td><td>${fmt(sumP([3, 4]))}</td></tr>
       <tr><td>P4（#5-6）</td><td>${shp("L6")}</td><td>16 px</td><td>${fmt(sumP([5, 6]))}</td></tr>
       <tr><td>P5（#7-8）</td><td>${shp("L8")}</td><td>32 px</td><td>${fmt(sumP([7, 8]))}</td></tr></table>
-    <p>ここで作られた P3・P4・P5 の 3 つの段が、あとで小・中・大の物体を受け持ちます。浅い P3 は輪郭や模様に、深い P5 は「バスらしさ」のような大きなまとまりに反応しやすくなります。</p>
+    <p>ここで作られた P3・P4・P5 の 3 つの段が、あとで小・中・大の物体を受け持ちます。浅い P3 は輪郭や模様に、深い P5 は「バスらしさ」「人らしさ」のような大きなまとまりに反応しやすくなります。</p>
     <div class="grid3">${[4, 6, 8].map(i => `<div><canvas data-mean="${i}"></canvas>#${i} 平均 ${L[i].H}×${L[i].W}</div>`).join("")}</div>
     <p class="sub" style="margin-top:6px">各層の全チャンネルの |活性| 平均。段が下がるほど粗く、まとまった領域に反応している。</p>` },
 
@@ -293,7 +312,7 @@ const CHAPTERS = [
     ${flow(["+入力 256×20×20", "↓", "Conv 1×1 · 256→256", "↓", ["split 128 (そのまま)", "split 128"], ["", "*Attention: 2 heads · key 32 · value 64"], ["", "↓ +残差"], ["", "FFN 128→256→128 (+残差)"], "↓", "Concat → Conv 1×1 · 256→256"])}
     <p>注意をかけるのはチャンネルの半分だけです（C2 構造）。トークン 400 個なら注意行列は 400×400 で済むので、解像度が最も低いこの段に置かれています。V には 3×3 の depthwise 畳み込みを足して、位置の情報を補っています。</p>
     <figure><div class="grid2">${D.attn.maps.map((_, h) => `<div><canvas data-attn="${h}"></canvas>head ${h + 1}</div>`).join("")}</div>
-    <figcaption>バス中央のマス（列 ${D.attn.qx}・行 ${D.attn.qy}、白枠）が、400 マスのどこに注意を向けているか。明るいほど重みが大きい。</figcaption></figure>` },
+    <figcaption>${D.attn.qname} の中心のマス（列 ${D.attn.qx}・行 ${D.attn.qy}、白枠）が、400 マスのどこに注意を向けているか。明るいほど重みが大きい。</figcaption></figure>` },
 
   { key: "topdown", label: "#11-16", focus: ["L10", "L11", "L12", "L13", "L14", "L15", "L16", "L6", "L4"], html: () => `
     <p class="eyebrow">Neck · top-down</p><h2>粗い意味を、細かい段に戻す</h2>
@@ -317,25 +336,25 @@ const CHAPTERS = [
     ${flow([["*箱の枝", "+クラスの枝"], ["Conv 3×3 → Conv 3×3", "DWConv 3×3 → Conv 1×1 ×2"], ["Conv 1×1 → 64 = 4 辺 × 16 段階", "Conv 1×1 → 80 クラス"]])}
     <p>候補の数は ${lv.map(v => `${v.H}×${v.W}`).join(" + ")} = <b>${fmt(lv.reduce((s, v) => s + v.H * v.W, 0))}</b>。出力テンソルは 4（箱）+ 80（クラス確率）で <span class="shape">${D.out_shape.slice(1).join("×")}</span> になります。物体らしさ（objectness）の出力は別に持たず、クラス確率の最大値をそのまま確信度に使います。</p>
     <figure><div class="grid3">${lv.map((v, k) => `<div><canvas data-heat="${k}"></canvas>P${k + 3} · ${v.H}×${v.W}<br>最大 ${v.maxscore.toFixed(2)}</div>`).join("")}</div>
-    <figcaption>各マスの最大クラス確率。人は P3・P4 で、大きいバスは粗い P5 で強く反応している。</figcaption></figure>
+    <figcaption>各マスの最大クラス確率。${D.sample ? "人は P3・P4 で、大きいバスは粗い P5 で強く反応している。" : "小さい物体は細かい P3 に、大きい物体は粗い P5 に出やすい。"}</figcaption></figure>
     <p>ヘッドのパラメータは ${fmt(D.total_params - L.reduce((s, l) => s + l.params, 0))} 個で、モデル全体の約 ${Math.round((D.total_params - L.reduce((s, l) => s + l.params, 0)) / D.total_params * 100)}% を占めます。</p>` },
 
   { key: "dfl", label: "DFL", focus: ["D" + dfl.level, "out"], html: () => `
     <p class="eyebrow">Box decoding · DFL</p><h2>辺までの距離を「確率分布」で答える</h2>
     <p>箱は「マスの中心から左・上・右・下の辺までの距離」で表します。距離を 1 つの数で答える代わりに、0〜15 の 16 段階それぞれの確率を出し、その<b>期待値</b>を距離とします（Distribution Focal Loss）。境界があいまいなときは分布が広がり、その迷いをそのまま表せます。</p>
     <figure><svg id="dfl-svg" viewBox="0 0 360 230" width="100%" role="img" aria-label="4 辺の距離の確率分布"></svg>
-    <figcaption>バスに最も強く反応したマス（P${dfl.level + 3}、列 ${dfl.gx}・行 ${dfl.gy}）の 4 つの分布。琥珀色の線が期待値。</figcaption></figure>
+    <figcaption>${dfl.cls} に最も強く反応したマス（P${dfl.level + 3}、列 ${dfl.gx}・行 ${dfl.gy}）の 4 つの分布。琥珀色の線が期待値。</figcaption></figure>
     <table class="t"><tr><th>辺</th><th>期待値</th><th>× stride ${dfl.stride}</th></tr>
       ${["左", "上", "右", "下"].map((s, k) => `<tr><td>${s}</td><td>${dfl.expect[k].toFixed(2)}</td><td>${(dfl.expect[k] * dfl.stride).toFixed(0)} px</td></tr>`).join("")}</table>
-    <figure><canvas id="fig-dfl"></canvas><figcaption>マス中心（点）から 4 辺までの距離を広げると、バスの箱になる。</figcaption></figure>` },
+    <figure><canvas id="fig-dfl"></canvas><figcaption>マス中心（点）から 4 辺までの距離を広げると、${dfl.cls} の箱になる。</figcaption></figure>` },
 
   { key: "nms", label: "NMS", focus: ["D0", "D1", "D2", "out"], html: () => `
     <p class="eyebrow">Post-process · NMS</p><h2>8400 個から、残すのは ${D.boxes.length} 個</h2>
-    <p>8400 個の候補のうち、確信度が 0.25 以上なのは ${D.candidates} 個でした。同じ物体に隣のマスや別の段からも箱が出るので、重なり（IoU）が 0.7 を超える同じクラスの箱は、確信度の高いほうだけを残します。これが NMS（非最大値抑制）です。</p>
+    <p>8400 個の候補のうち、確信度が 0.25 以上なのは ${D.candidates} 個でした。${D.boxes.length ? "" : "今回の画像では、残った箱はありませんでした。"}同じ物体に隣のマスや別の段からも箱が出るので、重なり（IoU）が 0.7 を超える同じクラスの箱は、確信度の高いほうだけを残します。これが NMS（非最大値抑制）です。</p>
     <div class="grid2"><div><canvas id="fig-cand"></canvas>NMS 前 · ${D.candidates} 個</div><div><canvas id="fig-final"></canvas>NMS 後 · ${D.boxes.length} 個</div></div>
     <table class="t"><tr><th>クラス</th><th>確信度</th><th>x1, y1, x2, y2</th></tr>
       ${D.boxes.map(b => `<tr><td>${b.name}</td><td>${b.conf.toFixed(3)}</td><td>${b.xyxy.map(v => Math.round(v)).join(", ")}</td></tr>`).join("")}</table>
-    <p class="sub">座標は 640×640 のレターボックス画像上の値。ultralytics ${D.version}、yolo11n.pt、bus.jpg で計算。</p>` },
+    <p class="sub">座標は 640×640 のレターボックス画像上の値。${D.sample ? `ultralytics ${D.version}、yolo11n.pt、bus.jpg で計算。` : `${D.source} をブラウザ内の YOLO11n（ONNX）で計算。`}</p>` },
 ];
 
 /* ---------- three.js シーン ---------- */
@@ -359,6 +378,7 @@ function stripeTex(n, horizontal, color) {
 const hex = n => "#" + n.toString(16).padStart(6, "0");
 
 async function faceTexture(b) {
+  b = { ...b, tex: texOf(b.id) };
   const c = document.createElement("canvas");
   if (b.tex.img) { const im = await loadImg(b.tex.img); c.width = c.height = 512; c.getContext("2d").drawImage(im, 0, 0, 512, 512); }
   else if (b.tex.gray) await colorized(b.tex.gray, c);
@@ -416,8 +436,9 @@ function buildScene() {
     group.add(edges);
     scene.add(group);
     faceTexture(b).then(t => { front.map = t; front.color.set(0xffffff); front.needsUpdate = true; }).catch(() => {});
+    group.userData.front = front;
     const el = document.createElement("div"); el.className = "lbl";
-    el.innerHTML = b.kind === "out" ? `<b>最終出力</b> ${D.boxes.length} 個の箱` : `<b>${b.title}</b> ${b.C}×${b.H}×${b.H}`;
+    el.innerHTML = b.kind === "out" ? `<b>最終出力</b> <span class="nbox">${D.boxes.length}</span> 個の箱` : `<b>${b.title}</b> ${b.C}×${b.H}×${b.H}`;
     labelsEl.appendChild(el);
     meshes[id] = { group, mats, edges, el, top: new THREE.Vector3(b.x, b.y + b.side / 2 + 0.3, b.thick / 2) };
   }
@@ -568,6 +589,164 @@ document.getElementById("overview").onclick = () => { if (cur === 0) { if (gl) s
 addEventListener("keydown", e => { if (e.target.closest("input,textarea")) return; if (e.key === "ArrowRight") go(cur + 1); if (e.key === "ArrowLeft") go(cur - 1); });
 function fromHash() { const k = location.hash.slice(1); const i = CHAPTERS.findIndex(c => c.key === k); return i < 0 ? 0 : i; }
 addEventListener("hashchange", () => go(fromHash(), true));
+
+/* ---------- ブラウザ内推論（onnxruntime-web）: tools/extract.py と同じ計算 ---------- */
+const ORT_URL = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/";
+let sessionP = null;
+function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("onnxruntime-web を読み込めませんでした")); document.head.appendChild(s); }); }
+function getSession() {
+  sessionP ||= (async () => {
+    if (!window.ort) await loadScript(ORT_URL + "ort.min.js");
+    ort.env.wasm.wasmPaths = ORT_URL; ort.env.wasm.numThreads = 1;
+    return ort.InferenceSession.create("yolo11n_viz.onnx", { executionProviders: ["wasm"] });
+  })().catch(e => { sessionP = null; throw e; });
+  return sessionP;
+}
+const statusEl = document.getElementById("status");
+const setStatus = (t, err = false) => { statusEl.textContent = t; statusEl.classList.toggle("err", err); };
+const nextFrame = () => new Promise(r => setTimeout(r, 30));
+
+function letterbox(img) {
+  const w = img.naturalWidth, h = img.naturalHeight, r = Math.min(640 / w, 640 / h);
+  const nw = Math.round(w * r), nh = Math.round(h * r);
+  const left = Math.round((640 - nw) / 2 - 0.1), top = Math.round((640 - nh) / 2 - 0.1);
+  const c = document.createElement("canvas"); c.width = c.height = 640;
+  const g = c.getContext("2d"); g.fillStyle = "rgb(114,114,114)"; g.fillRect(0, 0, 640, 640);
+  g.imageSmoothingQuality = "high"; g.drawImage(img, left, top, nw, nh);
+  const px = g.getImageData(0, 0, 640, 640).data, x = new Float32Array(3 * 640 * 640);
+  for (let i = 0, n = 640 * 640; i < n; i++) { x[i] = px[i * 4] / 255; x[n + i] = px[i * 4 + 1] / 255; x[2 * n + i] = px[i * 4 + 2] / 255; }
+  return { canvas: c, x };
+}
+function pct(sorted, q) { const p = q / 100 * (sorted.length - 1), i = Math.floor(p), f = p - i; return sorted[i] + ((sorted[Math.min(i + 1, sorted.length - 1)] - sorted[i]) * f); }
+// numpy 版 png_gray と同じく 1〜99.5 パーセンタイルで正規化したグレー画像
+function grayURL(a, H, W, maxside) {
+  const s = Float32Array.from(a).sort(), lo = pct(s, 1), hi = pct(s, 99.5), k = 255 / (hi - lo + 1e-6);
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const g = c.getContext("2d"), im = g.createImageData(W, H);
+  for (let i = 0; i < a.length; i++) { const v = Math.max(0, Math.min(255, (a[i] - lo) * k)); im.data[i * 4] = im.data[i * 4 + 1] = im.data[i * 4 + 2] = v; im.data[i * 4 + 3] = 255; }
+  g.putImageData(im, 0, 0);
+  if (Math.max(H, W) <= maxside) return c.toDataURL("image/png");
+  const d = document.createElement("canvas"); d.width = d.height = maxside;
+  const dg = d.getContext("2d"); dg.imageSmoothingQuality = "high"; dg.drawImage(c, 0, 0, maxside, maxside);
+  return d.toDataURL("image/png");
+}
+const sigmoid = v => 1 / (1 + Math.exp(-v));
+function iou(a, b) {
+  const w = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), h = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const i = w * h; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i + 1e-9);
+}
+const r1 = v => Math.round(v * 10) / 10;
+
+async function runModel(img, name) {
+  setStatus("モデル（10.6 MB）を読み込み中…"); await nextFrame();
+  const sess = await getSession();
+  setStatus("推論中…"); await nextFrame();
+  const { canvas, x } = letterbox(img);
+  const t0 = performance.now();
+  const o = await sess.run({ images: new ort.Tensor("float32", x, [1, 3, 640, 640]) });
+  const ms = performance.now() - t0;
+  setStatus("特徴マップを画像にしています…"); await nextFrame();
+
+  const layers = SAMPLE.layers.map((meta, i) => {
+    const t = o["L" + i], [, C, H, W] = t.dims, a = t.data, n = H * W;
+    const std = new Float32Array(C), mean = new Float32Array(n);
+    for (let c = 0; c < C; c++) {
+      let s = 0, s2 = 0; const off = c * n;
+      for (let j = 0; j < n; j++) { const v = a[off + j]; s += v; s2 += v * v; mean[j] += Math.abs(v) / C; }
+      std[c] = Math.sqrt(Math.max(0, s2 / n - (s / n) ** 2));
+    }
+    const top = [...std.keys()].sort((p, q) => std[q] - std[p]).slice(0, 8);
+    return { ...meta, mean: grayURL(mean, H, W, Math.min(H, 128)),
+      ch: top.map(c => ({ idx: c, img: grayURL(a.subarray(c * n, (c + 1) * n), H, W, Math.min(H, 96)) })) };
+  });
+  const levels = SAMPLE.levels.map((meta, k) => {
+    const t = o["cls" + k], [, C, H, W] = t.dims, a = t.data, n = H * W, mx = new Float32Array(n);
+    for (let j = 0; j < n; j++) { let m = -Infinity; for (let c = 0; c < C; c++) m = Math.max(m, a[c * n + j]); mx[j] = sigmoid(m); }
+    let best = 0; for (const v of mx) best = Math.max(best, v);
+    return { ...meta, heat: grayURL(mx.map(Math.sqrt), H, W, H), maxscore: best };
+  });
+
+  // 出力 [84, 8400] → 候補 → クラスごとの NMS（conf 0.25, IoU 0.7）
+  const P = o.pred.data, N = 8400, cmax = new Float32Array(N), carg = new Int32Array(N);
+  for (let j = 0; j < N; j++) { let m = -1, k = 0; for (let c = 0; c < 80; c++) { const v = P[(4 + c) * N + j]; if (v > m) { m = v; k = c; } } cmax[j] = m; carg[j] = k; }
+  const cands = [];
+  for (let j = 0; j < N; j++) if (cmax[j] > 0.25) {
+    const cx = P[j], cy = P[N + j], w = P[2 * N + j], h = P[3 * N + j];
+    cands.push({ xyxy: [r1(cx - w / 2), r1(cy - h / 2), r1(cx + w / 2), r1(cy + h / 2)], conf: Math.round(cmax[j] * 1000) / 1000, cls: carg[j] });
+  }
+  const boxes = [];
+  for (const b of [...cands].sort((p, q) => q.conf - p.conf)) {
+    if (boxes.length >= 300) break;
+    if (!boxes.some(k => k.cls === b.cls && iou(k.xyxy, b.xyxy) > 0.7)) boxes.push({ ...b, name: SAMPLE.names[b.cls] });
+  }
+
+  // DFL: 一番確信度の高い検出のクラスで、最も強く反応したアンカー
+  let clsI, anchor = 0;
+  if (boxes.length) { clsI = boxes[0].cls; for (let j = 1; j < N; j++) if (P[(4 + clsI) * N + j] > P[(4 + clsI) * N + anchor]) anchor = j; }
+  else { for (let j = 1; j < N; j++) if (cmax[j] > cmax[anchor]) anchor = j; clsI = carg[anchor]; }
+  const offs = [0, 6400, 8000];
+  const li = anchor >= 8000 ? 2 : anchor >= 6400 ? 1 : 0, Hl = [80, 40, 20][li], local = anchor - offs[li];
+  const gy = Math.floor(local / Hl), gx = local % Hl;
+  const bt = o["box" + li].data, nl = Hl * Hl, probs = [], expect = [];
+  for (let s = 0; s < 4; s++) {
+    const z = []; for (let b = 0; b < 16; b++) z.push(bt[(s * 16 + b) * nl + gy * Hl + gx]);
+    const m = Math.max(...z), e = z.map(v => Math.exp(v - m)), sum = e.reduce((p, q) => p + q, 0), pr = e.map(v => v / sum);
+    probs.push(pr.map(v => Math.round(v * 1e4) / 1e4)); expect.push(Math.round(pr.reduce((p, v, b) => p + v * b, 0) * 1000) / 1000);
+  }
+  const dflD = { level: li, stride: [8, 16, 32][li], gx, gy, anchor, cls: SAMPLE.names[clsI], score: Math.round(P[(4 + clsI) * N + anchor] * 1000) / 1000, probs, expect };
+
+  // C2PSA の注意: 最良の箱の中心のマスをクエリにする
+  const A = o.attn.data, [heads, T] = o.attn.dims;
+  const ref = boxes[0] ? boxes[0].xyxy : null;
+  const qx = ref ? Math.min(19, Math.floor((ref[0] + ref[2]) / 2 / 32)) : (li === 2 ? gx : Math.floor((gx + 0.5) * [8, 16, 32][li] / 32));
+  const qy = ref ? Math.min(19, Math.floor((ref[1] + ref[3]) / 2 / 32)) : (li === 2 ? gy : Math.floor((gy + 0.5) * [8, 16, 32][li] / 32));
+  const q = qy * 20 + qx;
+  const maps = []; for (let h = 0; h < heads; h++) maps.push(grayURL(A.subarray(h * T * T + q * T, h * T * T + (q + 1) * T).map(Math.sqrt), 20, 20, 20));
+
+  return { ...SAMPLE, sample: false, source: name, orig: [img.naturalWidth, img.naturalHeight], image: canvas.toDataURL("image/jpeg", 0.85),
+    layers, levels, candidates: cands.length, cands, boxes, dfl: dflD,
+    attn: { H: 20, W: 20, heads, qx, qy, qname: boxes[0] ? boxes[0].name : dflD.cls, maps }, ms };
+}
+
+async function applyData(nd) {
+  D = nd; syncAliases();
+  if (gl && camera) {
+    for (const id of order) {
+      const front = meshes[id].group.userData.front;
+      faceTexture(blocks[id]).then(t => { if (front.map) front.map.dispose(); front.map = t; front.needsUpdate = true; }).catch(() => {});
+    }
+    meshes.out.el.querySelector(".nbox").textContent = D.boxes.length;
+  }
+  const i = cur; cur = -1; go(i, true);
+  document.getElementById("sample").hidden = D.sample;
+}
+let busy = false;
+async function useFile(file) {
+  if (!file || busy) return;
+  if (!file.type.startsWith("image/")) { setStatus("画像ファイル（JPEG・PNG など）を選んでください。", true); return; }
+  busy = true;
+  try {
+    const url = URL.createObjectURL(file);
+    const img = await loadImg(url).catch(() => { throw new Error("この画像は開けませんでした"); });
+    const nd = await runModel(img, file.name);
+    URL.revokeObjectURL(url);
+    await applyData(nd);
+    setStatus(`${file.name} · 推論 ${(nd.ms / 1000).toFixed(1)} 秒 · 検出 ${nd.boxes.length} 個`);
+  } catch (e) {
+    const local = location.protocol === "file:";
+    setStatus(local ? "ファイルを直接開いた状態では推論できません。フォルダで uv run python -m http.server を実行し、http://localhost:8000/yolo11_viz.html を開いてください。" : `推論できませんでした: ${e.message || e}`, true);
+  } finally { busy = false; }
+}
+document.getElementById("file").addEventListener("change", e => { useFile(e.target.files[0]); e.target.value = ""; });
+document.getElementById("sample").addEventListener("click", () => { applyData(SAMPLE); setStatus("サンプル（bus.jpg）に戻しました"); });
+if (!CAN_INFER) document.getElementById("imgbar").hidden = true;
+else {
+  let depth = 0;
+  stage.addEventListener("dragenter", e => { e.preventDefault(); depth++; stage.classList.add("drop"); });
+  stage.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; stage.classList.remove("drop"); } });
+  stage.addEventListener("dragover", e => e.preventDefault());
+  stage.addEventListener("drop", e => { e.preventDefault(); depth = 0; stage.classList.remove("drop"); useFile(e.dataTransfer.files[0]); });
+}
 
 if (gl) { buildScene(); camera.position.set(60, -10, 260); controls.target.set(60, -10, 0); }
 go(fromHash(), true);

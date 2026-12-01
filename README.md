@@ -6,7 +6,18 @@
 - 正面の模様は、バス画像（ultralytics 同梱の `bus.jpg`）を実際に流したときのその層の反応
 - 章: 入力 / Stem / C3k2 / バックボーン / SPPF / C2PSA（自己注意） / ネック（FPN・PAN） / Detect / DFL / NMS
 
-`yolo11_viz.html` をブラウザで開けば見られます（three.js は CDN から読み込み）。
+公開ページ: https://nnn112358.github.io/yolo11-viz/
+
+## 好きな画像で試す
+
+「画像を選ぶ」ボタンか、3D 画面へのドラッグ＆ドロップで画像を差し替えられます。推論はブラウザ内（[onnxruntime-web](https://onnxruntime.ai/)）で行い、画像はどこにも送信しません。
+
+ローカルで試すときは、ファイルを直接開くと推論できないので HTTP サーバー経由で開いてください。
+
+```sh
+uv run python -m http.server
+# http://localhost:8000/yolo11_viz.html
+```
 
 ## 作り直す
 
@@ -17,6 +28,8 @@ uv venv
 uv pip install ultralytics
 uv run python tools/extract.py tools/data.json   # モデルを動かして中間データを書き出す（yolo11n.pt は自動ダウンロード）
 uv run python tools/build.py                     # tools/template.html にデータを埋め込んで yolo11_viz.html を出力
+uv pip install onnx
+uv run python tools/export_onnx.py yolo11n_viz.onnx  # ブラウザ推論用モデル（中間層・注意行列も出力）
 ```
 
 | ファイル | 役割 |
@@ -24,6 +37,7 @@ uv run python tools/build.py                     # tools/template.html にデー
 | `tools/extract.py` | YOLO11n を実行し、各層の特徴マップ・注意マップ・検出ヘッドの出力・DFL・NMS 前後の箱を `data.json` に保存 |
 | `tools/template.html` | ページ本体（three.js r128） |
 | `tools/build.py` | テンプレートにデータを埋め込む |
+| `tools/export_onnx.py` | 全中間層・検出ヘッドの生出力・C2PSA の注意行列を出力する ONNX を書き出す |
 | `tools/dump_shapes.py` | 各層の出力形状とパラメータ数を表示する |
 
 モデルと画像は [Ultralytics](https://github.com/ultralytics/ultralytics)（AGPL-3.0）のものです。
