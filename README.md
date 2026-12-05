@@ -29,7 +29,7 @@ uv run python -m http.server
 uv venv
 uv pip install ultralytics
 uv run python tools/extract.py tools/data.json   # モデルを動かして中間データを書き出す（yolo11n.pt は自動ダウンロード）
-uv run python tools/trace_ops.py tools/ops.json   # PyTorch 演算の対応表
+uv run python tools/trace_ops.py tools/ops.json tools/units.json   # PyTorch 演算の対応表と、演算ごとの実際の出力
 uv run python tools/build.py                     # tools/template.html にデータを埋め込んで yolo11_viz.html を出力
 uv pip install onnx
 uv run python tools/export_onnx.py yolo11n_viz.onnx  # ブラウザ推論用モデル（中間層・注意行列も出力）
@@ -41,7 +41,7 @@ uv run python tools/export_onnx.py yolo11n_viz.onnx  # ブラウザ推論用モ�
 | `tools/template.html` | ページ本体（SVG の図・コード・値の 3 画面） |
 | `tools/build.py` | テンプレートにデータを埋め込む |
 | `tools/export_onnx.py` | 全中間層・検出ヘッドの生出力・C2PSA の注意行列を出力する ONNX を書き出す |
-| `tools/trace_ops.py` | 順伝播で呼ばれる PyTorch 演算を記録し、モジュール・ソース行・データの流れと、実際の引数で書いた 1 行のコードを `ops.json` に保存 |
+| `tools/trace_ops.py` | 順伝播で呼ばれる PyTorch 演算を記録し、モジュール・ソース行・データの流れと、実際の引数で書いた 1 行のコードを `ops.json` に、バスの写真での各演算の出力（特徴マップ・値の分布）を `units.json` に保存 |
 | `tools/dump_shapes.py` | 各層の出力形状とパラメータ数を表示する |
 
 モデルと画像は [Ultralytics](https://github.com/ultralytics/ultralytics)（AGPL-3.0）のものです。

@@ -212,6 +212,7 @@ svg.dg { font-family: var(--sans); user-select: none; -webkit-user-select: none;
 const SAMPLE = /*__DATA__*/;
 const CAN_INFER = /*__CAN_INFER__*/true;
 const OPS = /*__OPS__*/;
+const UVALS = /*__UNITVALS__*/;  // 層の途中の各演算の実際の出力（バスの写真）
 let D = SAMPLE;
 
 /* ================= 共通ヘルパー ================= */
@@ -626,8 +627,35 @@ function unitDetail(i, k) {
   if (u.ops.some(o => o.op === "F.batch_norm")) d += `<div class="formula">F.batch_norm の実際の引数: (input, bn.running_mean, bn.running_var, bn.weight, bn.bias, training=False, eps=0.001)</div>`;
   if (NOTES[i]) d += `<div class="note">${NOTES[i]}</div>`;
   if (last) d += `<div class="formula">この演算の出力が L${i} の出力 ${vname(i)} になる。</div>` + tensorsOf(i);
-  else d += `<div class="formula">層の途中の値は保存していないので、画像は層の最後の演算（${esc(OPS[i].units.at(-1).lhs)}）を選ぶと表示される。</div>`;
+  else d += unitTensors(i, k);
   return d;
+}
+function unitTensors(i, k) {
+  const vs = UVALS[i] && UVALS[i][k], u = OPS[i].units[k];
+  if (!vs) return "";
+  if (!D.sample) return `<div class="formula">層の途中の演算の値は、サンプル（バスの写真）で計算したものだけを持っている。「サンプルに戻す」を押すと表示される。読み込んだ画像では層の出力（最後の演算）だけを計算する。</div>`;
+  const names = u.lhs.split(", "); let d = "";
+  vs.forEach((v, o) => {
+    const shape = Array.isArray(u.out[0]) ? u.out[o] : u.out;
+    d += `<div class="sec">${esc(names[o] || u.lhs)} ${tup(shape)} · バスの写真で実際に計算した値</div><div class="tensors">`;
+    if (v.kind === "map") {
+      d += `<div class="tbox"><div class="t">全 ${shape[1]}ch の |値| 平均</div>${canv(`data-uv="${i},${k},${o},m"`, 132)}</div>`;
+      v.ch.forEach((c, j) => { d += `<div class="tbox"><div class="t">ch ${c.idx}</div>${canv(`data-uv="${i},${k},${o},${j}"`, 84)}</div>`; });
+    } else {
+      const dw = 300, dh = Math.max(44, Math.min(170, Math.round(dw * v.rows / v.cols)));
+      d += `<div class="tbox"><div class="t">${fmt(v.rows)} 行 × ${fmt(v.cols)} 列に並べた値</div>${canv(`data-uv="${i},${k},${o},m"`, dw, dh)}</div>`;
+    }
+    d += `<div class="tbox dfl">${histSVG(v)}</div></div>`;
+  });
+  d += `<div class="formula">${vs[0].kind === "map" ? "ばらつき（標準偏差）が大きい順に 4 チャンネル。" : "最後の次元を横に、それより前の次元をまとめて縦に並べた。"}明るいほど値が大きい。</div>`;
+  return d;
+}
+function histSVG(v) {
+  const W = 168, H = 58, mx = Math.max(...v.hist), bw = W / v.hist.length; let s = "";
+  v.hist.forEach((c, j) => { const h = c ? Math.max(1.5, c / mx * H) : 0; s += `<rect class="bar" x="${j * bw}" y="${14 + H - h}" width="${bw - 1}" height="${h}"/>`; });
+  if (v.min < 0 && v.max > 0) { const zx = (0 - v.range[0]) / (v.range[1] - v.range[0]) * W; s += `<line class="ex" x1="${zx}" x2="${zx}" y1="12" y2="${14 + H}"/>`; }
+  s += `<text x="0" y="9">平均 ${v.mean} · 標準偏差 ${v.std}</text><text x="0" y="${H + 26}">${v.min}</text><text x="${W}" y="${H + 26}" text-anchor="end">${v.max}</text>`;
+  return `<div class="t">値の分布（橙の線 = 0）</div><svg width="${W}" height="${H + 30}">${s}</svg>`;
 }
 async function fillValues() {
   const body = $("val-body"), i = sel.layer;
@@ -638,6 +666,10 @@ async function fillValues() {
   }
   for (const c of body.querySelectorAll("canvas[data-mean]")) colorized(D.layers[+c.dataset.mean].mean, c);
   for (const c of body.querySelectorAll("canvas[data-ch]")) { const [l, k] = c.dataset.ch.split(",").map(Number); colorized(D.layers[l].ch[k].img, c); }
+  for (const c of body.querySelectorAll("canvas[data-uv]")) {
+    const [l, k, o, w] = c.dataset.uv.split(","), v = UVALS[l][k][+o];
+    colorized(w === "m" ? (v.kind === "map" ? v.mean_img : v.img) : v.ch[+w].img, c);
+  }
   for (const c of body.querySelectorAll("canvas[data-level]")) overlay(c, D.levels[+c.dataset.level].heat, 0.72, 320);
   for (const c of body.querySelectorAll("canvas[data-attn]")) overlay(c, D.attn.maps[+c.dataset.attn], 0.75, 320).then(g => {
     const s = 320 / D.attn.W; g.strokeStyle = "#fff"; g.lineWidth = 2.5; g.strokeRect(D.attn.qx * s, D.attn.qy * s, s, s);

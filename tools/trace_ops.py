@@ -6,14 +6,15 @@
 - Conv2d → BatchNorm2d → SiLU の 3 つ組は、ultralytics の Conv モジュール 1 個としてまとめる
 - まとめた単位ごとに、実際の引数で書いた PyTorch の 1 行（t3 = F.silu(...)）を作る
 """
-import json, linecache, os, sys
-import torch
+import base64, json, linecache, os, sys
+import cv2, numpy as np, torch
 import ultralytics
 from torch.overrides import TorchFunctionMode
 from ultralytics import YOLO
 from ultralytics.nn.modules import block as blk
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "ops.json"
+OUT_VALS = sys.argv[2] if len(sys.argv) > 2 else "units.json"  # 各ユニットの実際の出力（bus.jpg）
 ROOT = os.path.dirname(ultralytics.__file__)
 model = YOLO("yolo11n.pt").model.float().eval()
 
@@ -57,7 +58,9 @@ def frames():
         f = f.f_back
     return out
 
-X = torch.zeros(1, 3, 640, 640)
+from ultralytics.data.augment import LetterBox
+_img = LetterBox((640, 640), auto=False)(image=cv2.imread(os.path.join(ROOT, "assets", "bus.jpg")))
+X = torch.from_numpy(_img[:, :, ::-1].copy()).permute(2, 0, 1)[None].float() / 255  # extract.py と同じ入力
 ops, producer, keep = [], {}, []
 
 def enc(v):
@@ -93,7 +96,7 @@ class Rec(TorchFunctionMode):
         for k, t in enumerate(outs): producer[id(t)] = (idx, k if len(outs) > 1 else None); keep.append(t)
         fr = frames()
         leaf = len(list(mod.children())) == 0
-        ops.append(dict(i=idx, layer=int(parts[1]), path=path, mod=type(mod).__name__, op=n, srcs=srcs, nout=len(outs),
+        ops.append(dict(_t=outs, i=idx, layer=int(parts[1]), path=path, mod=type(mod).__name__, op=n, srcs=srcs, nout=len(outs),
                         args=[enc(a) for a in args], kw={k: enc(v) for k, v in kwargs.items()},
                         ins=[s for s in (shp(a) for a in args) if s is not None], out=o,
                         repr=repr(mod) if leaf else None,
@@ -200,6 +203,8 @@ for L, units in layers.items():
         u["rhs"] = r; u["cmt"] = cm
         for o in u["ops"]:
             for k in ("i", "layer", "srcs", "args", "kw", "nout"): o.pop(k)
+        u["_t"] = u["ops"][-1]["_t"]
+        for o in u["ops"]: o.pop("_t")
 
 # ---------- 層ごとの仕様（yaml の引数を実際のチャンネル数で書いたもの） ----------
 def spec(i, m):
@@ -214,6 +219,38 @@ def spec(i, m):
     if t == "Concat": return f"Concat(dim={m.d})"
     if t == "Detect": return f"Detect(nc={m.nc}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}), reg_max={m.reg_max})"
     return t
+
+# ---------- 各ユニットの実際の出力を小さな画像にする ----------
+def png(a, w, h, absmean=False):
+    a = np.asarray(a, np.float32); lo, hi = np.percentile(a, 1), np.percentile(a, 99.5)
+    a = np.clip((a - lo) / (hi - lo + 1e-6), 0, 1)
+    if a.shape != (h, w): a = cv2.resize(a, (w, h), interpolation=cv2.INTER_AREA if a.shape[0] >= h and a.shape[1] >= w else cv2.INTER_NEAREST)
+    return "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", (a * 255).astype(np.uint8))[1].tobytes()).decode()
+
+def r4(v): return float(f"{v:.4g}")
+SPATIAL = {320, 160, 80, 40, 20}
+def visual(t):
+    a = t.detach().float().numpy()
+    st = dict(min=r4(a.min()), max=r4(a.max()), mean=r4(a.mean()), std=r4(a.std()))
+    h, e = np.histogram(a, 24); st["hist"] = h.tolist(); st["range"] = [r4(e[0]), r4(e[-1])]
+    if a.ndim == 4 and a.shape[0] == 1 and a.shape[2] == a.shape[3] and a.shape[2] in SPATIAL:
+        C, H = a.shape[1], a.shape[2]
+        top = np.argsort(-a.reshape(C, -1).std(1))[:4]
+        return dict(kind="map", **st, mean_img=png(np.abs(a[0]).mean(0), min(H, 64), min(H, 64)),
+                    ch=[dict(idx=int(c), img=png(a[0, c], min(H, 48), min(H, 48))) for c in top])
+    m = a.reshape(-1, a.shape[-1]) if a.ndim >= 2 else a.reshape(1, -1)
+    R, Cn = m.shape
+    return dict(kind="mat", **st, rows=R, cols=Cn, img=png(m, min(Cn, 200), max(min(R, 100), 10)))
+
+vals = {}
+for L, units in sorted(layers.items()):
+    vals[str(L)] = []
+    for u in units:
+        ts = u.pop("_t")
+        if u["u"] == len(units) - 1 and L < 23: vals[str(L)].append(None); continue  # 層の出力は data.json の側にある
+        vals[str(L)].append([visual(t) for t in ts[:3]])
+json.dump(vals, open(OUT_VALS, "w"), separators=(",", ":"))
+print(OUT_VALS, os.path.getsize(OUT_VALS) // 1024, "KB")
 
 res = {}
 for L, units in sorted(layers.items()):
