@@ -2,14 +2,16 @@
 
 - TorchFunctionMode で torch / Tensor の関数呼び出しを捕まえる
 - フォワードフックで、その時点で実行中の nn.Module（model.2.m.0.cv1.conv など）を対応付ける
-- 出力テンソルを覚えておき、各演算の入力がどの演算の出力かをたどってデータの流れ（DAG）を作る
+- 出力テンソルを覚えておき、各演算の入力がどの演算の何番目の出力かをたどってデータの流れ（DAG）を作る
 - Conv2d → BatchNorm2d → SiLU の 3 つ組は、ultralytics の Conv モジュール 1 個としてまとめる
+- まとめた単位ごとに、実際の引数で書いた PyTorch の 1 行（t3 = F.silu(...)）を作る
 """
 import json, linecache, os, sys
 import torch
 import ultralytics
 from torch.overrides import TorchFunctionMode
 from ultralytics import YOLO
+from ultralytics.nn.modules import block as blk
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "ops.json"
 ROOT = os.path.dirname(ultralytics.__file__)
@@ -39,7 +41,7 @@ def tensors(v):
 
 def fname(func):
     n = getattr(func, "__name__", str(func)); q = getattr(func, "__qualname__", n); mod = getattr(func, "__module__", "") or ""
-    if q.startswith(("TensorBase.", "Tensor.")) or "_TensorBase" in q: return "Tensor." + n
+    if q.startswith(("TensorBase.", "Tensor.")) or "_TensorBase" in q: return "Tensor." + n.strip("_")
     if "functional" in mod: return "F." + n
     return "torch." + n
 
@@ -55,7 +57,21 @@ def frames():
         f = f.f_back
     return out
 
+X = torch.zeros(1, 3, 640, 640)
 ops, producer, keep = [], {}, []
+
+def enc(v):
+    """引数を、あとでコードに書き直せる形で覚える"""
+    if isinstance(v, torch.Tensor):
+        if id(v) in producer: return ["ref", *producer[id(v)]]
+        if id(v) == id(X): return ["x"]
+        if id(v) in tnames: return ["p", tnames[id(v)]]
+        return ["const", list(v.shape)]
+    if isinstance(v, (list, tuple)):
+        if any(isinstance(t, torch.Tensor) for t in v): return ["seq", [enc(t) for t in v]]
+        return ["lit", list(v) if isinstance(v, list) else tuple(v)]
+    return ["lit", v]
+
 class Rec(TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
@@ -71,12 +87,14 @@ class Rec(TorchFunctionMode):
         if len(parts) < 2 or parts[0] != "model": return out
         srcs = []
         for t in tensors(list(args) + list(kwargs.values())):
-            if id(t) in producer and producer[id(t)] not in srcs: srcs.append(producer[id(t)])
+            if id(t) in producer and producer[id(t)][0] not in srcs: srcs.append(producer[id(t)][0])
         idx = len(ops)
-        for t in tensors(out): producer[id(t)] = idx; keep.append(t)
+        outs = list(tensors(out))
+        for k, t in enumerate(outs): producer[id(t)] = (idx, k if len(outs) > 1 else None); keep.append(t)
         fr = frames()
         leaf = len(list(mod.children())) == 0
-        ops.append(dict(i=idx, layer=int(parts[1]), path=path, mod=type(mod).__name__, op=n, srcs=srcs,
+        ops.append(dict(i=idx, layer=int(parts[1]), path=path, mod=type(mod).__name__, op=n, srcs=srcs, nout=len(outs),
+                        args=[enc(a) for a in args], kw={k: enc(v) for k, v in kwargs.items()},
                         ins=[s for s in (shp(a) for a in args) if s is not None], out=o,
                         repr=repr(mod) if leaf else None,
                         params=sum(p.numel() for p in mod.parameters(recurse=False)) if leaf and n in ("torch.conv2d", "F.batch_norm") else 0,
@@ -84,12 +102,16 @@ class Rec(TorchFunctionMode):
                         site=dict(file=fr[1][0], line=fr[1][1], text=fr[1][2]) if len(fr) > 1 else None))
         return out
 
-x = torch.zeros(1, 3, 640, 640)
 with torch.no_grad():
-    model(x)  # 1 回目でアンカー等をキャッシュさせ、2 回目を記録する
-    with Rec(): model(x)
+    model(X)  # 1 回目でアンカー等をキャッシュさせ、2 回目を記録する
+    # パラメータ・バッファ・モジュールが持つテンソル属性（Detect.anchors など）の名前
+    tnames = {}
+    for mn, mod in model.named_modules():
+        for k, v in list(vars(mod).items()) + list(mod._parameters.items()) + list(mod._buffers.items()):
+            if isinstance(v, torch.Tensor) and id(v) not in tnames: tnames[id(v)] = f"{mn}.{k}"
+    with Rec(): model(X)
 
-# 層ごとの「ユニット」にまとめる
+# ---------- 層ごとの「ユニット」にまとめる ----------
 by_op, layers = {}, {}
 for o in ops:
     L = o["layer"]; units = layers.setdefault(L, [])
@@ -100,21 +122,106 @@ for o in ops:
     if prev and prev["kind"] == "conv" and o["op"] in ("F.batch_norm", "F.silu") and prev["base"] == base and len(o["srcs"]) == 1:
         prev["ops"].append(o); prev["out"] = o["out"]; prev["params"] += o["params"]
         by_op[o["i"]] = (L, prev["u"]); continue
-    srcs = []
+    srcs, ext = [], []
     for s in o["srcs"]:
-        q = by_op.get(s)
-        srcs.append(q[1] if q and q[0] == L else -1)
-    srcs = sorted(set(srcs), key=srcs.index)
+        q = by_op[s]
+        if q[0] == L: srcs.append(q[1])
+        else: ext.append(f"x{q[0]}")
+    if any(a[0] == "x" for a in o["args"]): ext.append("x")
+    srcs = sorted(set(srcs), key=srcs.index); ext = sorted(set(ext), key=ext.index)
     kind = "conv" if o["op"] == "torch.conv2d" else o["op"].split(".")[-1]
-    u = dict(u=len(units), kind=kind, base=base if kind == "conv" else o["path"], srcs=srcs or [-1], ops=[o], out=o["out"], params=o["params"])
+    u = dict(u=len(units), kind=kind, base=base if kind == "conv" else o["path"], srcs=srcs, ext=ext, ops=[o], out=o["out"], params=o["params"])
     units.append(u); by_op[o["i"]] = (L, u["u"])
+
+# ---------- 各ユニットを PyTorch の 1 行に書き直す ----------
+last_unit = {L: len(us) - 1 for L, us in layers.items()}
+def var(L, u, k=None):
+    base = f"x{L}" if u == last_unit[L] else f"t{u}"
+    return base if k is None else f"{base}_{k}"
+
+def lit(v):
+    if isinstance(v, float): return f"{v:.4g}"
+    if isinstance(v, tuple): return "(" + ", ".join(lit(x) for x in v) + ("," if len(v) == 1 else "") + ")"
+    if isinstance(v, list): return "[" + ", ".join(lit(x) for x in v) + "]"
+    return repr(v)
+
+def fmt(a, L):
+    t = a[0]
+    if t == "ref":
+        L2, u2 = by_op[a[1]]
+        if L2 != L: return f"x{L2}"
+        return var(L, u2, a[2])
+    if t == "x": return "x"
+    if t == "p":
+        n = a[1]; pre = f"model.{L}."
+        return n[len(pre):] if n.startswith(pre) else n
+    if t == "const": return "const" + lit(tuple(a[1]))
+    if t == "seq": return "[" + ", ".join(fmt(b, L) for b in a[1]) + "]"
+    return lit(a[1])
+
+DROP = {"training", "momentum", "eps", "dilation", "ceil_mode", "return_indices", "antialias", "recompute_scale_factor", "align_corners"}
+BINOP = {"add": "+", "sub": "-", "mul": "*", "div": "/", "matmul": "@"}
+
+def conv_rhs(u, L):
+    c = u["ops"][0]; a = c["args"]
+    inp, w = fmt(a[0], L), fmt(a[1], L)
+    extra = []
+    if a[2][0] != "lit" or a[2][1] is not None: extra.append(fmt(a[2], L))           # bias
+    s, p, g = a[3][1], a[4][1], a[6][1]
+    if tuple(s) != (1, 1): extra.append(f"stride={s[0] if s[0] == s[1] else lit(tuple(s))}")
+    if tuple(p) != (0, 0): extra.append(f"padding={p[0] if p[0] == p[1] else lit(tuple(p))}")
+    if g != 1: extra.append(f"groups={g}")
+    r = f"F.conv2d({', '.join([inp, w] + extra)})"
+    for o in u["ops"][1:]:
+        if o["op"] == "F.batch_norm":
+            bn = fmt(o["args"][1], L).rsplit(".", 1)[0]  # cv1.bn.running_mean → cv1.bn
+            r = f"F.batch_norm({r}, {bn})"
+        elif o["op"] == "F.silu": r = f"F.silu({r})"
+    m = __import__("re")
+    k = m.search(r"kernel_size=\((\d+), (\d+)\)", c["repr"]); cin = m.search(r"^Conv2d\((\d+), (\d+)", c["repr"])
+    cm = f"{k[1]}×{k[2]} {cin[1]}→{cin[2]}" + (" s2" if tuple(s) == (2, 2) else "") + (" depthwise" if g > 1 else "")
+    return r, cm
+
+def rhs(u, L):
+    if u["kind"] == "conv": return conv_rhs(u, L)
+    o = u["ops"][0]; a = [fmt(x, L) for x in o["args"]]
+    kw = [f"{k}={fmt(v, L)}" for k, v in o["kw"].items() if k not in DROP and not (v[0] == "lit" and v[1] is None)]
+    ns, name = o["op"].split(".")
+    if ns == "Tensor":
+        if name in BINOP and len(a) == 2: return f"{a[0]} {BINOP[name]} {a[1]}", ""
+        return f"{a[0]}.{name}({', '.join(a[1:] + kw)})", ""
+    return f"{ns}.{name}({', '.join(a + kw)})", ""
 
 for L, units in layers.items():
     for u in units:
+        r, cm = rhs(u, L)
+        n = u["ops"][-1]["nout"]
+        u["lhs"] = ", ".join(var(L, u["u"], k) for k in range(n)) if n > 1 else var(L, u["u"])
+        u["rhs"] = r; u["cmt"] = cm
         for o in u["ops"]:
-            for k in ("i", "layer", "srcs"): o.pop(k)
-json.dump({str(k): v for k, v in sorted(layers.items())}, open(OUT, "w"), ensure_ascii=False, separators=(",", ":"))
+            for k in ("i", "layer", "srcs", "args", "kw", "nout"): o.pop(k)
+
+# ---------- 層ごとの仕様（yaml の引数を実際のチャンネル数で書いたもの） ----------
+def spec(i, m):
+    t = type(m).__name__
+    if t == "Conv": c = m.conv; return f"Conv({c.in_channels}→{c.out_channels}, k={c.kernel_size[0]}, s={c.stride[0]})"
+    if t == "C3k2":
+        c3k = isinstance(m.m[0], blk.C3k); c2 = m.cv2.conv.out_channels
+        return f"C3k2({m.cv1.conv.in_channels}→{c2}, n={len(m.m)}, c3k={c3k}, e={m.c / c2:g})"
+    if t == "SPPF": return f"SPPF({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, k={m.m.kernel_size})"
+    if t == "C2PSA": return f"C2PSA({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, n={len(m.m)})"
+    if t == "Upsample": return f"nn.Upsample(scale_factor={m.scale_factor:g}, mode='{m.mode}')"
+    if t == "Concat": return f"Concat(dim={m.d})"
+    if t == "Detect": return f"Detect(nc={m.nc}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}), reg_max={m.reg_max})"
+    return t
+
+res = {}
+for L, units in sorted(layers.items()):
+    m = model.model[L]
+    res[str(L)] = dict(spec=spec(L, m), f=m.f, type=type(m).__name__, units=units)
+json.dump(res, open(OUT, "w"), ensure_ascii=False, separators=(",", ":"))
 total = sum(u["params"] for us in layers.values() for u in us)
 print(OUT, os.path.getsize(OUT) // 1024, "KB ·", len(ops), "ops ·", sum(len(v) for v in layers.values()), "units · params", total, "/", sum(p.numel() for p in model.parameters()))
-for L in (2, 10, 23):
-    print(L, [(u["u"], u["kind"], u["srcs"]) for u in layers[L]])
+for L in (2, 9, 10, 23):
+    print(f"--- L{L}", res[str(L)]["spec"])
+    for u in layers[L]: print(f"  {u['lhs']} = {u['rhs']}   # {u['cmt']}")
