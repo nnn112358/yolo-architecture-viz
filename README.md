@@ -121,3 +121,4 @@ uv run python scripts/export_onnx.py
 ## ライセンス・出典
 
 - 可視化対象の YOLO モデル定義および学習済み重みは [Ultralytics](https://github.com/ultralytics/ultralytics)（AGPL-3.0）に基づきます。
+- デフォルト入力画像 `test.jpg` はフリー素材サイト [ぱくたそ（PAKUTASO）](https://www.pakutaso.com/) の写真素材を使用しています。
