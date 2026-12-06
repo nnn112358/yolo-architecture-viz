@@ -216,7 +216,7 @@ async function useFile(file) {
     setStatus(`${file.name} · 推論 ${(nd.ms / 1000).toFixed(1)} 秒 · 検出 ${nd.boxes.length} 個`);
   } catch (e) {
     const local = location.protocol === "file:";
-    setStatus(local ? "ファイルを直接開いた状態では推論できません。フォルダで uv run python -m http.server を実行し、http://localhost:8000/yolo11_viz.html を開いてください。" : `推論できませんでした: ${e.message || e}`, true);
+    setStatus(local ? "ファイルを直接開いた状態では推論できません。フォルダで uv run python -m http.server -d docs を実行し、http://localhost:8000/yolo11_viz.html を開いてください。" : `推論できませんでした: ${e.message || e}`, true);
   } finally { busy = false; }
 }
 if (SAMPLE.meta.canInfer) {

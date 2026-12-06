@@ -31,8 +31,7 @@ ap.add_argument("--model", choices=POSE_MODELS, default="yolo11_pose")
 args = ap.parse_args()
 
 cfg = MODELS[args.model]
-default_out = (REPO_ROOT / "data" / "pose_head_data.json") if args.model == "yolo11_pose" else (REPO_ROOT / cfg["data_dir"] / "pose_head_data.json")
-OUT = pathlib.Path(args.out) if args.out else default_out
+OUT = pathlib.Path(args.out) if args.out else (REPO_ROOT / cfg["data_dir"] / "pose_head_data.json")
 OUT.parent.mkdir(parents=True, exist_ok=True)
 
 model, img0, img, x, src_name = load_model_and_sample(cfg["weights"])

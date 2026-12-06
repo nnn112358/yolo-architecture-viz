@@ -52,7 +52,7 @@ Ultralytics YOLO（**v8 / v9 / v10 / 11 / 26** · **Detect / Seg / Pose**）の�
 ローカル環境でブラウザ内推論を使う場合は、`file://` ではなく HTTP サーバー経由で開いてください。
 
 ```sh
-uv run python -m http.server
+uv run python -m http.server -d docs
 # http://localhost:8000/yolo11_viz.html
 ```
 
@@ -60,7 +60,7 @@ uv run python -m http.server
 
 ## データ再生成・ビルド方法
 
-[uv](https://docs.astral.sh/uv/) を使って各モデルの重みから JSON データと単一ファイル HTML を再生成できます（デフォルト画像はリポジトリ直下の `test.jpg`）。
+[uv](https://docs.astral.sh/uv/) を使って各モデルの重みから JSON データと単一ファイル HTML を再生成できます（デフォルト画像は `assets/test.jpg`、重みは `weights/` に保存されます）。
 
 ```sh
 uv venv
@@ -77,10 +77,10 @@ uv run python scripts/extract_detect.py --model yolo11          # yolov8 / yolov
 uv run python scripts/extract_segment_head.py --model yolo11_seg  # yolov8_seg / yolo11_seg / yolo26_seg
 uv run python scripts/extract_pose_head.py --model yolo11_pose    # yolov8_pose / yolo11_pose / yolo26_pose
 
-# 3. src/ と data/ を結合して全 *_viz.html を生成
+# 3. src/ と data/ を結合して docs/ 配下に全 *_viz.html を生成
 uv run python scripts/build.py
 
-# 4. （任意）YOLO11n ブラウザ推論用 ONNX モデルを書き出す
+# 4. （任意）YOLO11n ブラウザ推論用 ONNX モデルを docs/ に書き出す
 uv pip install onnx
 uv run python scripts/export_onnx.py
 ```
@@ -91,14 +91,17 @@ uv run python scripts/export_onnx.py
 
 ```text
 .
-├── index.html                        # GitHub Pages の入口（yolo11_viz.html へリダイレクト）
-├── test.jpg                          # 事前計算用のデフォルト入力画像
-├── yolo11n_viz.onnx                  # YOLO11n ブラウザ推論用 ONNX（全中間層・注意行列付き）
-├── *_viz.html                        # 完成 HTML（全体モデル 11 ページ + Head 専用 11 ページ）
+├── README.md
+├── assets/
+│   └── test.jpg                      # 事前計算用のデフォルト入力画像
+├── docs/                             # GitHub Pages 公開ディレクトリ（source: /docs）
+│   ├── index.html                    # yolo11_viz.html へリダイレクト
+│   ├── yolo11n_viz.onnx              # YOLO11n ブラウザ推論用 ONNX（全中間層・注意行列付き）
+│   └── *_viz.html                    # 完成 HTML（全体モデル 11 ページ + Head 専用 11 ページ）
 ├── src/                              # フロントエンドソース（scripts/build.py が単一 HTML に結合）
 │   ├── shared/                       # 共通スタイル・描画・80ch/17関節選択 UI（base.css / common.js）
 │   ├── main/                         # モデル全体ページ（index.html / style.css / app.js / infer.js）
-│   └── detect/                       # Head 専用ページ（Detect / Segment / Pose 共通）
+│   └── head/                         # Head 専用ページ（Detect / Segment / Pose 共通）
 ├── scripts/                          # データ抽出・ビルド用 Python スクリプト
 │   ├── common.py                     # モデル定義・画像エンコード・NMS・PyTorch 関数分解ヘルパー
 │   ├── extract.py                    # 全層特徴マップ・HiResCAM・注意・検出/マスク/骨格の抽出
@@ -107,13 +110,13 @@ uv run python scripts/export_onnx.py
 │   ├── extract_segment_head.py       # Segment / Segment26 Head（v8 / 11 / 26）の中間層＋関数抽出
 │   ├── extract_pose_head.py          # Pose / Pose26 Head（v8 / 11 / 26）の中間層＋関数抽出
 │   ├── export_onnx.py                # ブラウザ推論用 ONNX エクスポート
-│   └── build.py                      # 全 HTML のビルド
-└── data/                             # 事前計算済み JSON データ（モデル別サブディレクトリ）
-    ├── data.json / ops.json / units.json / detect_data.json / segment_head_data.json / pose_head_data.json
-    ├── yolov8/ / yolov8_seg/ / yolov8_pose/
-    ├── yolov9/ / yolov10/
-    ├── yolo11_seg/ / yolo11_pose/
-    └── yolo26/ / yolo26_seg/ / yolo26_pose/
+│   └── build.py                      # 全 HTML を docs/ にビルド
+├── data/                             # 事前計算済み JSON データ（全モデル data/<model>/ で統一）
+│   ├── yolov8/ / yolov8_seg/ / yolov8_pose/
+│   ├── yolov9/ / yolov10/
+│   ├── yolo11/ / yolo11_seg/ / yolo11_pose/
+│   └── yolo26/ / yolo26_seg/ / yolo26_pose/
+└── weights/                          # 学習済み .pt 重みキャッシュ（.gitignore 対象）
 ```
 
 ---
@@ -121,4 +124,4 @@ uv run python scripts/export_onnx.py
 ## ライセンス・出典
 
 - 可視化対象の YOLO モデル定義および学習済み重みは [Ultralytics](https://github.com/ultralytics/ultralytics)（AGPL-3.0）に基づきます。
-- デフォルト入力画像 `test.jpg` はフリー素材サイト [ぱくたそ（PAKUTASO）](https://www.pakutaso.com/) の写真素材を使用しています。
+- デフォルト入力画像 `assets/test.jpg` はフリー素材サイト [ぱくたそ（PAKUTASO）](https://www.pakutaso.com/) の写真素材を使用しています。

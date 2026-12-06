@@ -1,10 +1,14 @@
 """ブラウザ用に、全中間層・検出ヘッドの生出力・C2PSA の注意行列も出力する ONNX を書き出す。"""
-import sys, torch
+import pathlib, sys, torch
 import ultralytics.nn.modules.block as blk
 from ultralytics import YOLO
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "yolo11n_viz.onnx"
-model = YOLO("yolo11n.pt").model.float().eval()
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from common import DOCS_DIR, resolve_weights
+
+DOCS_DIR.mkdir(parents=True, exist_ok=True)
+OUT = sys.argv[1] if len(sys.argv) > 1 else str(DOCS_DIR / "yolo11n_viz.onnx")
+model = YOLO(resolve_weights("yolo11n.pt")).model.float().eval()
 store = []
 
 def attn_forward(self, x):  # Attention.forward と同じ計算に、注意行列の保存を足したもの

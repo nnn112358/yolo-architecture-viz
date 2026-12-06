@@ -10,7 +10,10 @@ except ImportError:
     from ultralytics.utils.ops import non_max_suppression
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_IMAGE = REPO_ROOT / "test.jpg"
+ASSETS_DIR = REPO_ROOT / "assets"
+WEIGHTS_DIR = REPO_ROOT / "weights"
+DOCS_DIR = REPO_ROOT / "docs"
+DEFAULT_IMAGE = ASSETS_DIR / "test.jpg"
 
 # 各モデルのレイアウト・メタデータ定義（23 層系: v8/v9、24 層系: v10/11/26）
 _COL24 = [0]*11 + [1]*6 + [2]*6 + [3]
@@ -31,7 +34,7 @@ _ROLES23 = {
 
 MODELS = {
     "yolo11": dict(
-        id="yolo11", title="YOLO11n", task="detect", weights="yolo11n.pt", out_html="yolo11_viz.html", data_dir="data",
+        id="yolo11", title="YOLO11n", task="detect", weights="yolo11n.pt", out_html="yolo11_viz.html", data_dir="data/yolo11",
         can_infer=True, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
         names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
                "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
@@ -121,9 +124,21 @@ MODELS = {
 }
 
 
+def resolve_weights(weights="yolo11n.pt"):
+    """weights/ 配下に重みファイルがあればそちらを優先して返す。"""
+    p = pathlib.Path(weights)
+    if p.exists():
+        return str(p)
+    wp = WEIGHTS_DIR / p.name
+    if wp.exists():
+        return str(wp)
+    WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+    return str(wp)
+
+
 def load_model_and_sample(weights="yolo11n.pt", image_path=None):
     """YOLO モデルと letterbox 済みサンプル画像テンソルを返す。"""
-    model = YOLO(weights).model.float().eval()
+    model = YOLO(resolve_weights(weights)).model.float().eval()
     p = pathlib.Path(image_path) if image_path else DEFAULT_IMAGE
     if not p.exists():
         p = pathlib.Path(os.path.dirname(ultralytics.__file__)) / "assets" / "bus.jpg"
