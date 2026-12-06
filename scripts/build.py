@@ -1,4 +1,4 @@
-"""src/ と data/ を結合し、各 YOLO モデルの *_viz.html と detect_head_viz.html を出力する。"""
+"""src/ と data/ を結合し、各 YOLO モデルの *_viz.html と Head 可視化ページを出力する。"""
 import pathlib, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -55,9 +55,17 @@ if __name__ == "__main__":
         )
     if (DATA / "detect_data.json").exists():
         build_page(
-            "detect_head_viz.html",
+            "yolo11n_detect_head_viz.html",
             "YOLO11n Detect Head — 各中間層の可視化",
             "detect",
             ["app.js"],
-            {"/*__DETECT_DATA__*/": DATA / "detect_data.json"},
+            {"/*__HEAD_DATA__*/": DATA / "detect_data.json"},
+        )
+    if (DATA / "pose_head_data.json").exists():
+        build_page(
+            "yolo11n_pose_head_viz.html",
+            "YOLO11n-pose Pose Head — 各中間層の可視化",
+            "detect",
+            ["app.js"],
+            {"/*__HEAD_DATA__*/": DATA / "pose_head_data.json"},
         )

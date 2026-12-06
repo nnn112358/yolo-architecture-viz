@@ -2,8 +2,9 @@
   <div class="split" id="split">
     <div class="part" id="pane-left" style="flex: .47 1 0">
       <div class="diag-top">
-        <span class="title-pill">YOLO11n Detect Head</span>
-        <a class="link-pill" href="yolo11_viz.html" title="モデル全体（L0〜L23）の可視化を開く">← 全体モデル</a>
+        <span class="title-pill" id="head-title">YOLO11n Detect Head</span>
+        <a class="link-pill" id="parent-link" href="yolo11_viz.html" title="モデル全体（L0〜L23）の可視化を開く">← 全体モデル</a>
+        <nav class="head-nav" id="head-nav" aria-label="Head 切替"></nav>
         <span class="seg" id="scale-seg" role="tablist" aria-label="スケール選択">
           <button type="button" data-scale="0" role="tab">P3/8</button>
           <button type="button" data-scale="1" role="tab">P4/16</button>
@@ -14,7 +15,7 @@
           <input type="range" id="thumb-size" min="28" max="140" step="2" value="44" aria-label="中間層の画像サイズ">
           <span class="val" id="thumb-val">44px</span>
         </label>
-        <button type="button" class="cls-pill" id="diag-cls" hidden title="クリックで全クラス表示に戻す"></button>
+        <button type="button" class="cls-pill" id="diag-cls" hidden title="クリックで全体表示に戻す"></button>
       </div>
       <div class="canvas" id="canvas" tabindex="0"></div>
     </div>

@@ -1,8 +1,30 @@
-/* Detect Head 専用ページ（detect_head_viz.html）固有のスタイル */
+/* Detect / Pose Head 専用ページ固有のスタイル */
+.dg .col-title { paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
 .link-pill { font: 600 10.5px var(--sans); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; text-decoration: none; white-space: nowrap; }
 .link-pill:hover { background: var(--hot); border-color: var(--rule); }
+.head-nav { flex: none; display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--surface); }
+.head-nav a { font: 600 10.5px var(--mono); color: var(--muted); text-decoration: none; padding: 2px 8px; height: 20px; display: inline-flex; align-items: center; white-space: nowrap; }
+.head-nav a + a { border-left: 1px solid var(--line); }
+.head-nav a:hover { background: var(--op); color: var(--fg); }
+.head-nav a.active { background: var(--fg); color: var(--bg); }
 .branch-sec { margin-bottom: 14px; }
 .branch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 8px; margin-top: 6px; }
+.kpt-map-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 6px; margin-top: 4px; }
+.kpt-map-card { border: 1px solid var(--line); border-radius: 6px; padding: 4px; background: var(--pane-head); cursor: pointer; text-align: center; }
+.kpt-map-card:hover { border-color: var(--rule); background: var(--hot); }
+.kpt-map-card.active { border-color: var(--accent); background: var(--accent-soft); }
+.kpt-map-card .t { font: 600 9.5px var(--sans); color: var(--fg); margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpt-map-card .s { font: 9px var(--mono); color: var(--muted); margin-top: 2px; }
+.kpt-map-card canvas { width: 60px; height: 60px; border-radius: 3px; display: block; margin: 0 auto; image-rendering: pixelated; background: #000; }
+.kpt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 4px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--pane-head); }
+.kpt-row { display: flex; align-items: center; gap: 5px; font: 10px var(--mono); cursor: pointer; border-radius: 4px; padding: 1px 3px; }
+.kpt-row:hover { background: var(--hot); }
+.kpt-row.active { background: var(--accent-soft); }
+.kpt-row .kn { min-width: 3.8em; color: var(--fg); font-family: var(--sans); font-weight: 600; }
+.kpt-row .kb { flex: 1; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.kpt-row .kb i { display: block; height: 100%; border-radius: 3px; }
+.kpt-row .kv { min-width: 2.6em; text-align: right; color: var(--muted); }
+.kpt-row.low { opacity: .45; }
 .mat-wrap { overflow-x: auto; }
 .mat { border-collapse: collapse; width: 100%; font: 11px var(--sans); }
 .mat th, .mat td { border: 1px solid var(--line); padding: 6px 8px; vertical-align: middle; text-align: center; }

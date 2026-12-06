@@ -1,4 +1,4 @@
-/* ================= 共通ヘルパー・描画・80ch クラス選択（yolo11_viz / detect_head_viz 共有） ================= */
+/* ================= 共通ヘルパー・描画・クラス/関節選択（全ページ共有） ================= */
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const fmt = n => n.toLocaleString("en-US");
@@ -99,7 +99,7 @@ async function drawSegMasks(g, boxes, namesMap, size = 640, alpha = 0.45) {
   g.restore();
 }
 const LIMB_COL = i => i < 4 ? "#38bdf8" : i < 9 ? "#f59e0b" : i < 12 ? "#22c55e" : "#ec4899";
-function drawPoseSkeletons(g, boxes, poseMeta, s = 1, confThres = 0.25) {
+function drawPoseSkeletons(g, boxes, poseMeta, s = 1, confThres = 0.25, focusKpt = null) {
   if (!poseMeta) return;
   const sk = poseMeta.skeleton || [];
   g.save();
@@ -110,14 +110,18 @@ function drawPoseSkeletons(g, boxes, poseMeta, s = 1, confThres = 0.25) {
     sk.forEach(([a, c], li) => {
       const pa = b.kpts[a], pc = b.kpts[c];
       if (!pa || !pc || pa[2] < confThres || pc[2] < confThres) return;
+      g.globalAlpha = focusKpt === null || focusKpt === a || focusKpt === c ? 1 : 0.25;
       g.strokeStyle = LIMB_COL(li); g.lineWidth = lw;
       g.beginPath(); g.moveTo(pa[0] * s, pa[1] * s); g.lineTo(pc[0] * s, pc[1] * s); g.stroke();
     });
     b.kpts.forEach(([x, y, cf], ki) => {
       if (cf < confThres) return;
-      g.fillStyle = ki < 5 ? "#38bdf8" : ki < 11 ? "#f59e0b" : "#ec4899";
-      g.beginPath(); g.arc(x * s, y * s, rad, 0, Math.PI * 2); g.fill();
-      g.strokeStyle = "#fff"; g.lineWidth = Math.max(0.8, 1.2 * s); g.stroke();
+      const isFocus = focusKpt !== null && ki === focusKpt;
+      g.globalAlpha = focusKpt === null || isFocus ? 1 : 0.25;
+      const r = isFocus ? rad * 1.9 : rad;
+      g.fillStyle = isFocus ? "#ffc83d" : (ki < 5 ? "#38bdf8" : ki < 11 ? "#f59e0b" : "#ec4899");
+      g.beginPath(); g.arc(x * s, y * s, r, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = isFocus ? "#111" : "#fff"; g.lineWidth = Math.max(1, (isFocus ? 2.4 : 1.2) * s); g.stroke();
     });
   }
   g.restore();
@@ -197,27 +201,28 @@ function renderClassQuickBar(D, selCls) {
   return s + `</div>`;
 }
 
-// クラス選択 UI（ドロップダウン + 検索・ソート付きグリッドドロワー + 左図バッジ）を共通管理
-function createClassPicker({ getData, getSelected, getClassInfo, onSelect }) {
+// クラス / 関節選択 UI（ドロップダウン + 検索・ソート付きグリッドドロワー + 左図バッジ）を共通管理
+function createClassPicker({ getData, getSelected, getClassInfo, onSelect, itemLabel = "クラス", unitSuffix = "ch", idPrefix = "ch", allLabel = "全クラス" }) {
   let sort = "score", query = "", open = false;
+  const getNames = D => D.pickerNames || D.names;
   function renderGrid() {
-    const D = getData(), selCls = getSelected(), nc = Object.keys(D.names).length;
+    const D = getData(), selCls = getSelected(), nmap = getNames(D), nc = Object.keys(nmap).length;
     $("cls-sort-score").classList.toggle("active", sort === "score");
     $("cls-sort-id").classList.toggle("active", sort === "id");
     const base = sort === "id" ? [...Array(nc).keys()] : (D.classOrder || [...Array(nc).keys()]);
     const list = query ? base.filter(cid => {
-      const nm = String(D.names[cid] || "").toLowerCase();
-      return nm.includes(query) || String(cid) === query || (`ch${cid}`).includes(query) || (`ch ${cid}`).includes(query);
+      const nm = String(nmap[cid] || "").toLowerCase();
+      return nm.includes(query) || String(cid) === query || (`${idPrefix}${cid}`).includes(query) || (`${idPrefix} ${cid}`).includes(query);
     }) : base;
     $("cls-grid").innerHTML = list.map(cid => {
       const m = getClassInfo(cid), active = selCls === cid ? " active" : "", det = m.count > 0 ? " det" : "";
       const pctW = Math.min(100, Math.round(Math.sqrt(Math.max(0, m.maxscore)) * 100));
       const col = m.count > 0 ? CLS_COLOR(m.name) : "var(--accent-ink)";
       const dot = m.count > 0 ? `<span class="det-dot" style="background:${col};width:7px;height:7px"></span>` : "";
-      return `<button type="button" class="cls-chip${active}${det}" data-cid="${cid}" title="ch ${cid}: ${esc(m.name)} (最大 ${fmtScore(m.maxscore)}${m.count ? ` · 検出 ${m.count}個` : ""})">`
+      return `<button type="button" class="cls-chip${active}${det}" data-cid="${cid}" title="${idPrefix}${cid}: ${esc(m.name)} (最大 ${fmtScore(m.maxscore)}${m.count ? ` · 検出 ${m.count}` : ""})">`
         + `${dot}<span class="ch">${cid}</span><span class="nm">${esc(m.name)}</span><span class="sc">${fmtScore(m.maxscore)}</span>`
         + `<span class="bar"><i style="width:${pctW}%;background:${col}"></i></span></button>`;
-    }).join("") || `<div class="formula">「${esc(query)}」に一致するクラスはありません</div>`;
+    }).join("") || `<div class="formula">「${esc(query)}」に一致する${itemLabel}はありません</div>`;
   }
   function toggle(want) {
     open = want ?? !open;
@@ -235,22 +240,24 @@ function createClassPicker({ getData, getSelected, getClassInfo, onSelect }) {
     if (open) renderGrid();
   }
   function populate() {
-    const D = getData(), el = $("cls-sel"), order = D.classOrder || [], nc = Object.keys(D.names).length;
+    const D = getData(), el = $("cls-sel"), order = D.classOrder || [], nmap = getNames(D), nc = Object.keys(nmap).length;
     if (!order.length) { $("cls-bar").hidden = true; return; }
     $("cls-bar").hidden = false;
     const lbl = $("cls-bar").querySelector(".lbl");
-    if (lbl) lbl.textContent = `クラス (${nc}ch):`;
+    if (lbl) lbl.textContent = `${itemLabel} (${nc}${unitSuffix}):`;
     $("cls-picker-btn").hidden = nc <= 1;
+    $("cls-picker-btn").textContent = `${nc}${unitSuffix} 一覧`;
+    $("cls-clear").textContent = `× ${allLabel}`;
     const det = order.filter(c => getClassInfo(c).count > 0), other = order.filter(c => getClassInfo(c).count === 0);
-    let html = `<option value="">全クラス (${nc}ch)</option>`;
+    let html = `<option value="">${allLabel} (${nc}${unitSuffix})</option>`;
     if (det.length) {
-      html += `<optgroup label="検出されたクラス（≥ 0.25）">`;
-      for (const c of det) { const m = getClassInfo(c); html += `<option value="${c}">ch${c}: ${esc(m.name)}（${m.count}個 · ${fmtScore(m.maxscore)}）</option>`; }
+      html += `<optgroup label="検出された${itemLabel}（≥ 0.25）">`;
+      for (const c of det) { const m = getClassInfo(c); html += `<option value="${c}">${idPrefix}${c}: ${esc(m.name)}（${m.count}個 · ${fmtScore(m.maxscore)}）</option>`; }
       html += `</optgroup>`;
     }
     if (other.length) {
-      html += `<optgroup label="その他のクラス（${other.length}個 · 確信度順）">`;
-      for (const c of other) { const m = getClassInfo(c); html += `<option value="${c}">ch${c}: ${esc(m.name)}（${fmtScore(m.maxscore)}）</option>`; }
+      html += `<optgroup label="その他の${itemLabel}（${other.length}個 · 確信度順）">`;
+      for (const c of other) { const m = getClassInfo(c); html += `<option value="${c}">${idPrefix}${c}: ${esc(m.name)}（${fmtScore(m.maxscore)}）</option>`; }
       html += `</optgroup>`;
     }
     el.innerHTML = html;

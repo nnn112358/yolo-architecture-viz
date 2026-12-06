@@ -1,4 +1,4 @@
-/* 共通デザインシステム・基本レイアウト（yolo11_viz.html / detect_head_viz.html 共有） */
+/* 共通デザインシステム・基本レイアウト（全ページ共有） */
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 img { max-width: 100%; }
