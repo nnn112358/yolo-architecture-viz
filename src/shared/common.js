@@ -1,0 +1,215 @@
+/* ================= 共通ヘルパー・描画・80ch クラス選択（yolo11_viz / detect_head_viz 共有） ================= */
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const fmt = n => n.toLocaleString("en-US");
+const fmtScore = v => v <= 0 ? "0.00" : v < 0.01 ? v.toFixed(4) : v.toFixed(2);
+const canv = (attrs, w, h) => `<canvas ${attrs} style="width:${w}px;height:${h || w}px"></canvas>`;
+const BLANK_IMG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+// カラーマップ（紺→青緑→琥珀→白）
+const STOPS = [[0, [8, 12, 24]], [0.3, [24, 70, 110]], [0.55, [60, 165, 180]], [0.8, [242, 165, 65]], [1, [255, 246, 220]]];
+const LUT = new Uint8ClampedArray(256 * 3);
+for (let i = 0; i < 256; i++) {
+  const t = i / 255; let k = 0; while (k < STOPS.length - 2 && t > STOPS[k + 1][0]) k++;
+  const [t0, c0] = STOPS[k], [t1, c1] = STOPS[k + 1], u = (t - t0) / (t1 - t0);
+  for (let j = 0; j < 3; j++) LUT[i * 3 + j] = c0[j] + (c1[j] - c0[j]) * u;
+}
+
+const imgCache = new Map();
+function loadImg(src) {
+  if (!imgCache.has(src)) imgCache.set(src, new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; }));
+  return imgCache.get(src);
+}
+async function colorized(src, canvas) {
+  const im = await loadImg(src || BLANK_IMG);
+  const c = canvas || document.createElement("canvas");
+  c.width = im.width; c.height = im.height;
+  const g = c.getContext("2d"); g.drawImage(im, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height);
+  for (let p = 0; p < d.data.length; p += 4) { const v = d.data[p]; d.data[p] = LUT[v * 3]; d.data[p + 1] = LUT[v * 3 + 1]; d.data[p + 2] = LUT[v * 3 + 2]; }
+  g.putImageData(d, 0, 0); return c;
+}
+const colorCache = new Map();
+function colorURL(src) {
+  const key = src || BLANK_IMG;
+  if (!colorCache.has(key)) colorCache.set(key, colorized(key).then(c => c.toDataURL()));
+  return colorCache.get(key);
+}
+async function overlayImg(canvas, baseSrc, heatSrc, alpha = 0.68, size = 640) {
+  const base = await loadImg(baseSrc);
+  canvas.width = size; canvas.height = size;
+  const g = canvas.getContext("2d"); g.drawImage(base, 0, 0, size, size);
+  if (heatSrc) {
+    const h = await colorized(heatSrc);
+    g.globalAlpha = alpha; g.imageSmoothingEnabled = false; g.drawImage(h, 0, 0, size, size); g.globalAlpha = 1;
+  }
+  return g;
+}
+
+const CLS_PAL = ["#d64f78", "#4c8a34", "#7c4dba", "#d0661f", "#23877b", "#b85d99", "#5c7cfa", "#e67700"];
+const CLS_COLOR = n => {
+  if (n === "bus") return "#f2a541";
+  if (n === "person") return "#2f9fc0";
+  let h = 0; for (let i = 0; i < String(n).length; i++) h = (h * 31 + String(n).charCodeAt(i)) | 0;
+  return CLS_PAL[Math.abs(h) % CLS_PAL.length];
+};
+function drawBoxes(g, boxes, namesMap, s = 1, lw = 3, label = true) {
+  for (const b of boxes) {
+    const [x1, y1, x2, y2] = b.xyxy.map(v => v * s);
+    const name = b.name || namesMap[b.cls];
+    g.strokeStyle = CLS_COLOR(name); g.lineWidth = lw; g.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    if (label) {
+      const fs = Math.max(10, Math.round(15 * s * 1.3)), t = `${name} ${b.conf.toFixed(2)}`;
+      g.font = `600 ${fs}px ui-monospace, monospace`;
+      const w = g.measureText(t).width + 6;
+      const ly = y1 - fs - 4 < 0 ? y1 : y1 - fs - 4;
+      g.fillStyle = CLS_COLOR(name); g.fillRect(x1 - lw / 2, ly, w, fs + 4);
+      g.fillStyle = "#10141f"; g.fillText(t, x1 + 2, ly + fs);
+    }
+  }
+}
+function drawDflAnchorBox(g, f, s = 1, lw = 3, label = true) {
+  const st = f.stride, cx = (f.gx + 0.5) * st, cy = (f.gy + 0.5) * st;
+  const [l, t, r, b] = f.expect.map(e => e * st);
+  const x1 = (cx - l) * s, y1 = (cy - t) * s, w = (l + r) * s, h = (t + b) * s;
+  const col = CLS_COLOR(f.cls);
+  g.save();
+  g.strokeStyle = col; g.lineWidth = lw; g.setLineDash([Math.max(4, 9 * s), Math.max(3, 6 * s)]);
+  g.strokeRect(x1, y1, w, h); g.setLineDash([]);
+  if (label) {
+    const fs = Math.max(10, Math.round(15 * s * 1.3)), txt = `${f.cls} ${fmtScore(f.score)} (最大)`;
+    g.font = `600 ${fs}px ui-monospace, monospace`;
+    const tw = g.measureText(txt).width + 6;
+    const ly = y1 - fs - 4 < 0 ? y1 + h : y1 - fs - 4;
+    g.fillStyle = col; g.fillRect(x1 - lw / 2, ly, tw, fs + 4);
+    g.fillStyle = "#10141f"; g.fillText(txt, x1 + 2, ly + fs);
+  }
+  g.restore();
+}
+function drawDflFigure(canvas, baseSrc, f) {
+  return overlayImg(canvas, baseSrc, null).then(g => {
+    const st = f.stride, cx = (f.gx + 0.5) * st, cy = (f.gy + 0.5) * st, [l, t, r, b] = f.expect.map(e => e * st);
+    g.strokeStyle = CLS_COLOR(f.cls); g.lineWidth = 4; g.strokeRect(cx - l, cy - t, l + r, t + b);
+    g.strokeStyle = "#fff"; g.lineWidth = 3; g.setLineDash([10, 7]);
+    g.beginPath(); g.moveTo(cx - l, cy); g.lineTo(cx + r, cy); g.moveTo(cx, cy - t); g.lineTo(cx, cy + b); g.stroke(); g.setLineDash([]);
+    g.fillStyle = "#fff"; g.beginPath(); g.arc(cx, cy, 8, 0, 7); g.fill();
+  });
+}
+
+function dflSVG(f) {
+  const names = ["左", "上", "右", "下"], W = 150, H = 70; let s = "";
+  f.probs.forEach((p, k) => {
+    const ox = (k % 2) * (W + 18), oy = Math.floor(k / 2) * (H + 26), bw = W / 16, mx = Math.max(...p);
+    s += `<text x="${ox}" y="${oy + 11}">${names[k]} · 期待値 ${f.expect[k].toFixed(2)}</text>`;
+    p.forEach((v, j) => { const h = v / mx * (H - 24); s += `<rect class="bar" x="${ox + j * bw}" y="${oy + H - h}" width="${bw - 1.5}" height="${h}" opacity="${0.3 + 0.7 * v / mx}"/>`; });
+    const ex = ox + (f.expect[k] + 0.5) * bw;
+    s += `<line class="ex" x1="${ex}" x2="${ex}" y1="${oy + 16}" y2="${oy + H}"/><text x="${ox}" y="${oy + H + 11}">0</text><text x="${ox + W - 10}" y="${oy + H + 11}">15</text>`;
+  });
+  return `<div class="t">softmax(16 段階) と期待値（橙の線）</div><svg width="${2 * W + 18}" height="${2 * (H + 26)}">${s}</svg>`;
+}
+function histSVG(v, title = "値の分布（橙の線 = 0）", W = 172) {
+  const H = 58, mx = Math.max(...v.hist, 1), bw = W / v.hist.length; let s = "";
+  v.hist.forEach((c, j) => { const h = c ? Math.max(1.5, c / mx * H) : 0; s += `<rect class="bar" x="${j * bw}" y="${14 + H - h}" width="${bw - 1}" height="${h}"/>`; });
+  if (v.min < 0 && v.max > 0) { const zx = (0 - v.range[0]) / (v.range[1] - v.range[0]) * W; s += `<line class="ex" x1="${zx}" x2="${zx}" y1="12" y2="${14 + H}"/>`; }
+  s += `<text x="0" y="9">平均 ${v.mean} · 標準偏差 ${v.std}</text><text x="0" y="${H + 26}">${v.min}</text><text x="${W}" y="${H + 26}" text-anchor="end">${v.max}</text>`;
+  return `<div class="t">${title}</div><svg width="${W}" height="${H + 30}">${s}</svg>`;
+}
+function renderClassQuickBar(D, selCls) {
+  if (selCls !== null) {
+    const nm = D.names[selCls];
+    return `<div class="cls-quick"><span class="lbl">表示クラス:</span>`
+      + `<span class="mini active">ch${selCls} ${esc(nm)}</span>`
+      + `<button type="button" class="mini" data-set-cls="">全クラスに戻す</button>`
+      + `<button type="button" class="act-btn" data-open-picker="1">80ch から変更 ▾</button></div>`;
+  }
+  const det = [...new Set(D.boxes.map(b => b.cls))];
+  let s = `<div class="cls-quick"><span class="lbl">クラス（80ch）:</span>`;
+  s += `<button type="button" class="mini active" data-set-cls="">全クラス</button>`;
+  for (const cid of det.slice(0, 5)) s += `<button type="button" class="mini" data-set-cls="${cid}">ch${cid} ${esc(D.names[cid])}</button>`;
+  s += `<button type="button" class="act-btn" data-open-picker="1">80ch から選ぶ ▾</button></div>`;
+  return s;
+}
+
+// 80ch クラス選択 UI（ドロップダウン + 検索・ソート付きグリッドドロワー + 左図バッジ）を共通管理
+function createClassPicker({ getData, getSelected, getClassInfo, onSelect }) {
+  let sort = "score", query = "", open = false;
+  function renderGrid() {
+    const D = getData(), selCls = getSelected();
+    $("cls-sort-score").classList.toggle("active", sort === "score");
+    $("cls-sort-id").classList.toggle("active", sort === "id");
+    const base = sort === "id" ? [...Array(80).keys()] : (D.classOrder || [...Array(80).keys()]);
+    const list = query ? base.filter(cid => {
+      const nm = String(D.names[cid] || "").toLowerCase();
+      return nm.includes(query) || String(cid) === query || (`ch${cid}`).includes(query) || (`ch ${cid}`).includes(query);
+    }) : base;
+    $("cls-grid").innerHTML = list.map(cid => {
+      const m = getClassInfo(cid), active = selCls === cid ? " active" : "", det = m.count > 0 ? " det" : "";
+      const pctW = Math.min(100, Math.round(Math.sqrt(Math.max(0, m.maxscore)) * 100));
+      const col = m.count > 0 ? CLS_COLOR(m.name) : "var(--accent-ink)";
+      const dot = m.count > 0 ? `<span class="det-dot" style="background:${col};width:7px;height:7px"></span>` : "";
+      return `<button type="button" class="cls-chip${active}${det}" data-cid="${cid}" title="ch ${cid}: ${esc(m.name)} (最大 ${fmtScore(m.maxscore)}${m.count ? ` · 検出 ${m.count}個` : ""})">`
+        + `${dot}<span class="ch">${cid}</span><span class="nm">${esc(m.name)}</span><span class="sc">${fmtScore(m.maxscore)}</span>`
+        + `<span class="bar"><i style="width:${pctW}%;background:${col}"></i></span></button>`;
+    }).join("") || `<div class="formula">「${esc(query)}」に一致するクラスはありません</div>`;
+  }
+  function toggle(want) {
+    open = want ?? !open;
+    $("cls-drawer").hidden = !open;
+    const btn = $("cls-picker-btn");
+    btn.classList.toggle("active", open);
+    btn.setAttribute("aria-expanded", String(open));
+    if (open) { renderGrid(); $("cls-search").focus(); }
+  }
+  function syncControls() {
+    const selCls = getSelected(), el = $("cls-sel");
+    el.value = selCls === null ? "" : String(selCls);
+    el.classList.toggle("filtered", selCls !== null);
+    $("cls-clear").hidden = selCls === null;
+    if (open) renderGrid();
+  }
+  function populate() {
+    const D = getData(), el = $("cls-sel"), order = D.classOrder || [];
+    if (!order.length) { $("cls-bar").hidden = true; return; }
+    $("cls-bar").hidden = false;
+    const det = order.filter(c => getClassInfo(c).count > 0), other = order.filter(c => getClassInfo(c).count === 0);
+    let html = `<option value="">全クラス (80ch)</option>`;
+    if (det.length) {
+      html += `<optgroup label="検出されたクラス（≥ 0.25）">`;
+      for (const c of det) { const m = getClassInfo(c); html += `<option value="${c}">ch${c}: ${esc(m.name)}（${m.count}個 · ${fmtScore(m.maxscore)}）</option>`; }
+      html += `</optgroup>`;
+    }
+    if (other.length) {
+      html += `<optgroup label="その他のクラス（${other.length}個 · 確信度順）">`;
+      for (const c of other) { const m = getClassInfo(c); html += `<option value="${c}">ch${c}: ${esc(m.name)}（${fmtScore(m.maxscore)}）</option>`; }
+      html += `</optgroup>`;
+    }
+    el.innerHTML = html;
+    syncControls();
+  }
+  $("cls-sel").addEventListener("change", e => onSelect(e.target.value));
+  $("cls-clear").onclick = () => onSelect(null);
+  $("diag-cls").onclick = () => onSelect(null);
+  $("cls-picker-btn").onclick = () => toggle();
+  $("cls-drawer-close").onclick = () => toggle(false);
+  $("cls-drawer-all").onclick = () => { onSelect(null); toggle(false); };
+  $("cls-sort-score").onclick = () => { sort = "score"; renderGrid(); };
+  $("cls-sort-id").onclick = () => { sort = "id"; renderGrid(); };
+  $("cls-search").addEventListener("input", e => { query = e.target.value.trim().toLowerCase(); renderGrid(); });
+  $("cls-grid").addEventListener("click", e => {
+    const ch = e.target.closest(".cls-chip[data-cid]");
+    if (ch) { onSelect(+ch.dataset.cid); toggle(false); }
+  });
+  return { populate, syncControls, toggle, renderGrid };
+}
+
+function bindDivider(div, a, b, minPx = 80) {
+  div.addEventListener("pointerdown", e => {
+    e.preventDefault(); div.setPointerCapture(e.pointerId); div.classList.add("dragging");
+    const pa = $(a), pb = $(b), ra = pa.getBoundingClientRect(), rb = pb.getBoundingClientRect();
+    const col = getComputedStyle(div.parentElement).flexDirection === "column";
+    const total = col ? ra.height + rb.height : ra.width + rb.width, start = col ? e.clientY : e.clientX, a0 = col ? ra.height : ra.width;
+    const move = ev => { const v = Math.max(minPx, Math.min(total - minPx, a0 + (col ? ev.clientY : ev.clientX) - start)) / total; pa.style.flex = `${v} 1 0`; pb.style.flex = `${1 - v} 1 0`; };
+    const up = () => { div.classList.remove("dragging"); div.removeEventListener("pointermove", move); div.removeEventListener("pointerup", up); };
+    div.addEventListener("pointermove", move); div.addEventListener("pointerup", up);
+  });
+}

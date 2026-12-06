@@ -6,17 +6,21 @@
 - Conv2d → BatchNorm2d → SiLU の 3 つ組は、ultralytics の Conv モジュール 1 個としてまとめる
 - まとめた単位ごとに、実際の引数で書いた PyTorch の 1 行（t3 = F.silu(...)）を作る
 """
-import base64, json, linecache, os, sys
+import base64, json, linecache, os, pathlib, re, sys
 import cv2, numpy as np, torch
 import ultralytics
 from torch.overrides import TorchFunctionMode
-from ultralytics import YOLO
 from ultralytics.nn.modules import block as blk
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "ops.json"
-OUT_VALS = sys.argv[2] if len(sys.argv) > 2 else "units.json"  # 各ユニットの実際の出力（bus.jpg）
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from common import load_model_and_sample
+
+OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "data/ops.json")
+OUT_VALS = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "data/units.json")  # 各ユニットの実際の出力（bus.jpg）
+OUT.parent.mkdir(parents=True, exist_ok=True)
+OUT_VALS.parent.mkdir(parents=True, exist_ok=True)
 ROOT = os.path.dirname(ultralytics.__file__)
-model = YOLO("yolo11n.pt").model.float().eval()
+model, _, _, X, _ = load_model_and_sample()
 
 stack = []
 names = {m: n for n, m in model.named_modules()}
@@ -58,9 +62,6 @@ def frames():
         f = f.f_back
     return out
 
-from ultralytics.data.augment import LetterBox
-_img = LetterBox((640, 640), auto=False)(image=cv2.imread(os.path.join(ROOT, "assets", "bus.jpg")))
-X = torch.from_numpy(_img[:, :, ::-1].copy()).permute(2, 0, 1)[None].float() / 255  # extract.py と同じ入力
 ops, producer, keep = [], {}, []
 
 def enc(v):
@@ -180,8 +181,7 @@ def conv_rhs(u, L):
             bn = fmt(o["args"][1], L).rsplit(".", 1)[0]  # cv1.bn.running_mean → cv1.bn
             r = f"F.batch_norm({r}, {bn})"
         elif o["op"] == "F.silu": r = f"F.silu({r})"
-    m = __import__("re")
-    k = m.search(r"kernel_size=\((\d+), (\d+)\)", c["repr"]); cin = m.search(r"^Conv2d\((\d+), (\d+)", c["repr"])
+    k = re.search(r"kernel_size=\((\d+), (\d+)\)", c["repr"]); cin = re.search(r"^Conv2d\((\d+), (\d+)", c["repr"])
     cm = f"{k[1]}×{k[2]} {cin[1]}→{cin[2]}" + (" s2" if tuple(s) == (2, 2) else "") + (" depthwise" if g > 1 else "")
     return r, cm
 
@@ -221,7 +221,7 @@ def spec(i, m):
     return t
 
 # ---------- 各ユニットの実際の出力を小さな画像にする ----------
-def png(a, w, h, absmean=False):
+def png(a, w, h):
     a = np.asarray(a, np.float32); lo, hi = np.percentile(a, 1), np.percentile(a, 99.5)
     a = np.clip((a - lo) / (hi - lo + 1e-6), 0, 1)
     if a.shape != (h, w): a = cv2.resize(a, (w, h), interpolation=cv2.INTER_AREA if a.shape[0] >= h and a.shape[1] >= w else cv2.INTER_NEAREST)

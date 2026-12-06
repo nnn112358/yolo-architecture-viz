@@ -1,0 +1,56 @@
+"""src/ と data/ を結合し、yolo11_viz.html と detect_head_viz.html を出力する。"""
+import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"
+SHARED = SRC / "shared"
+DATA = ROOT / "data"
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def wrap_html(title, css, html, js):
+    return (
+        "<!doctype html>\n"
+        '<html lang="ja"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+        f"<title>{title}</title>\n"
+        f"<style>\n{css}</style>\n"
+        "</head><body>\n"
+        f"{html}\n"
+        f"<script>\n{js}</script>\n"
+        "</body></html>\n"
+    )
+
+
+def build_page(out_name, title, page_dir, js_files, replacements):
+    pdir = SRC / page_dir
+    css = read(SHARED / "base.css") + "\n" + read(pdir / "style.css")
+    html = read(pdir / "index.html")
+    js = read(SHARED / "common.js") + "\n" + "\n".join(read(pdir / f) for f in js_files)
+    for token, data_file in replacements.items():
+        js = js.replace(token, read(DATA / data_file))
+    full = wrap_html(title, css, html, js)
+    out = ROOT / out_name
+    out.write_text(full, encoding="utf-8")
+    print("ok", out.name, len(full) // 1024, "KB")
+
+
+if __name__ == "__main__":
+    build_page(
+        "yolo11_viz.html",
+        "YOLO11n 計算モデル — 層の図・PyTorch コード・実際の値",
+        "main",
+        ["app.js", "infer.js"],
+        {"/*__DATA__*/": "data.json", "/*__OPS__*/": "ops.json", "/*__UNITVALS__*/": "units.json"},
+    )
+    if (DATA / "detect_data.json").exists():
+        build_page(
+            "detect_head_viz.html",
+            "YOLO11n Detect Head — 各中間層の可視化",
+            "detect",
+            ["app.js"],
+            {"/*__DETECT_DATA__*/": "detect_data.json"},
+        )

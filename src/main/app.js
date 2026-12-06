@@ -1,0 +1,678 @@
+const SAMPLE = /*__DATA__*/;
+const OPS = /*__OPS__*/;
+const UVALS = /*__UNITVALS__*/;  // 層の途中の各演算の実際の出力（バスの写真）
+let D = SAMPLE;
+
+const tup = s => "(" + s.join(",") + ")";
+const shapeTxt = s => Array.isArray(s[0]) ? s.map(tup).join(" ") : tup(s);
+const overlay = (canvas, heatSrc, alpha = 0.6, size = 640) => overlayImg(canvas, D.image, heatSrc, alpha, size);
+
+/* ================= モデルの構造 ================= */
+const N = 24;                                  // L0〜L23
+const spec = i => OPS[i].spec, typ = i => OPS[i].type;
+const inputsOf = i => { const f = OPS[i].f; return (Array.isArray(f) ? f : [f]).map(j => j === -1 ? i - 1 : j); };
+const usersOf = i => [...Array(N).keys()].filter(j => inputsOf(j).includes(i));
+const vname = j => j < 0 ? "x" : "x" + j;
+const outShape = i => i < 0 ? [1, 3, 640, 640] : i < 23 ? [1, D.layers[i].C, D.layers[i].H, D.layers[i].W] : D.out_shape;
+const paramsOf = i => OPS[i].units.reduce((s, u) => s + u.params, 0);
+const FAM = { Conv: "conv", C3k2: "ff", SPPF: "router", C2PSA: "attention", Upsample: "structure", Concat: "structure", Detect: "output" };
+const famOf = i => i < 0 ? "structure" : FAM[typ(i)];
+const COL = i => i <= 10 ? 0 : i <= 16 ? 1 : i <= 22 ? 2 : 3;
+const ROW = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 7, 6, 5, 4, 3, 2, 3, 5, 6, 7, 9, 10, 4];
+const NAME = ["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4", "Conv · P5/32", "C3k2",
+  "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4", "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2",
+  "Concat (+N4)", "C3k2 · 出力 P4", "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Detect"];
+const COLS = ["BACKBONE (L0–L10)", "NECK · FPN 上向き (L11–L16)", "NECK · PAN 下向き (L17–L22)", "HEAD (L23)"];
+const NOTES = {
+  9: "<code>max_pool2d</code> が 6 回あるのは、ultralytics が CPU では 5×5 の最大値プーリングを 1×5 と 5×1 の 2 回に分けて計算するため（結果は 5×5 と同じ）。GPU では 3 回。",
+  10: "注意の部分は <code>nn.MultiheadAttention</code> を使わず、<code>view</code>・<code>split</code>・<code>transpose</code>・<code>@</code>・<code>softmax</code> を直接呼んでいる。<code>0.1768</code> は 1/√32（キーの次元 32）。",
+  23: "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時だけ走る後処理。箱の 16 段階の分布を距離に直し、<code>anchors</code>（マスの中心）から xywh に変換して <code>strides</code> 倍する。",
+};
+function descOf(i) {
+  if (i < 0) return `元の画像を長辺 640 に縮小し、余白を灰色（114）で埋めて 640×640 にする（letterbox）。画素値を 0〜1 にして RGB の 3 チャンネルに並べたものが <code>x</code>。`;
+  const t = typ(i), [, C, H] = outShape(i);
+  if (t === "Conv") return i <= 7
+    ? `3×3・ストライド 2 の畳み込みで縦横を半分（${H}×${H}）にし、チャンネルを ${C} にする。畳み込み → BatchNorm → SiLU の 3 つで 1 組。`
+    : `PAN の下向きの経路。3×3・ストライド 2 の畳み込みで縦横を半分（${H}×${H}）にして、1 段粗い特徴と合流させる。`;
+  if (t === "C3k2") return `1×1 Conv で広げてチャンネルを 2 つに分け（<code>chunk</code>）、片方だけを ${spec(i).includes("c3k=True") ? "C3k（Bottleneck 2 段の小さな CSP）" : "Bottleneck（3×3 Conv 2 回 + 足し算の近道）"}に通す。分けた 2 つと処理した結果を <code>cat</code> して、1×1 Conv で ${C} チャンネルにまとめる。`;
+  if (t === "SPPF") return `1×1 Conv で半分に絞ってから、5×5 の最大値プーリングを 3 回重ねる。プーリング前と 3 回分の 4 つを <code>cat</code> すると、5・9・13 マス四方を見たのと同じ範囲の情報が 1 つにまとまる。`;
+  if (t === "C2PSA") return `半分のチャンネルだけを PSA（2 ヘッドの自己注意 + FFN）に通す。20×20 = 400 マスのそれぞれが、他の 400 マスすべてとの関連度（400×400）を計算して情報を集める。画像全体の文脈が入るのはこの層だけ。`;
+  if (t === "Upsample") return `最近傍補間（<code>F.interpolate</code>, nearest）で縦横を 2 倍（${H}×${H}）にする。学習するパラメータはない。`;
+  if (t === "Concat") return `<code>torch.cat(dim=1)</code> でチャンネル方向に並べる（${inputsOf(i).map(j => `${vname(j)} ${outShape(j)[1]}ch`).join(" + ")} = ${C}ch）。深い層の「何があるか」と浅い層の「どこにあるか」を合わせる。`;
+  if (t === "Detect") return `3 つの解像度（80×80・40×40・20×20）の各マスで、箱（4 辺 × 16 段階の分布 = 64ch）とクラス（80ch）を別々の枝で予測する。全部で 6400 + 1600 + 400 = 8400 マス → <code>(1, 84, 8400)</code>。最後に NMS（確信度 0.25 以上、IoU 0.7）で重なりを除く。`;
+  return "";
+}
+const ROLE = { 4: "P3 として L15 でも使う", 6: "P4 として L12 でも使う", 10: "P5 として L21 でも使う", 13: "N4 として L18 でも使う", 16: "小さい物体用（80×80）として Detect へ", 19: "中くらいの物体用（40×40）として Detect へ", 22: "大きい物体用（20×20）として Detect へ" };
+
+/* ---------- ユニット表示名 ---------- */
+const UFAM = { conv: "conv", chunk: "structure", split: "structure", cat: "structure", view: "structure", reshape: "structure", transpose: "structure", unsqueeze: "structure",
+  interpolate: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", max_pool2d: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
+function unitLabel(u) {
+  if (u.kind === "conv") {
+    const [, k] = /^(\d+)×/.exec(u.cmt) || [];
+    const name = u.ops.length === 3 ? "Conv" : u.ops.length === 2 ? "Conv+BN" : "Conv2d";
+    return `${name} ${k}×${k}${u.cmt.includes("s2") ? " s2" : ""}${u.cmt.includes("depthwise") ? " dw" : ""}`;
+  }
+  if (u.kind === "max_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `max_pool ${m ? m[1] + "×" + m[2] : ""}`; }
+  if (u.kind === "chunk") return "chunk(2)";
+  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", matmul: "@ matmul", interpolate: "interpolate ×2" })[u.kind] || u.kind;
+}
+const dimsShort = s => Array.isArray(s[0]) ? (s.every(t => t.join() === s[0].join()) ? `${s.length}× ${s[0].slice(1).join("×")}` : s.map(t => t.slice(1).join("×")).join(" | ")) : s.slice(1).join("×");
+
+/* ================= 状態 ================= */
+const expanded = new Set();
+const hiddenImgs = new Set();
+const hasImg = i => i >= 0 && i < 23 && !hiddenImgs.has(i);
+let sel = { layer: 0, unit: null };
+let mode = "sel", showHeat = false;
+let selCls = null, layerDrawerOpen = false, thumbSize = 30, lastOnnx = null;
+
+const clsData = () => selCls === null ? null : (D.classes && D.classes[String(selCls)]) || null;
+const classInfoOf = cid => (D.classes && D.classes[String(cid)]) || (D.classMeta && D.classMeta[String(cid)]) || { id: cid, name: D.names[cid], maxscore: 0, count: 0 };
+const layerMapSrc = i => { const cd = clsData(); return cd ? (cd.layers[i].cam || BLANK_IMG) : D.layers[i].mean; };
+const thumbKey = i => (selCls === null ? "all" : selCls) + ":" + i;
+const chImg = (i, c) => c.img || (D.layers[i].chPool && D.layers[i].chPool[String(c.idx)]);
+const filteredBoxes = () => selCls === null ? D.boxes : D.boxes.filter(b => b.cls === selCls);
+const filteredCands = () => selCls === null ? D.cands : D.cands.filter(c => c.cls === selCls);
+const activeLevels = () => { const cd = clsData(); return cd ? cd.levels : D.levels; };
+const activeDfl = () => { const cd = clsData(); return cd ? cd.dfl : D.dfl; };
+const activeAttn = () => { const cd = clsData(); return cd ? cd.attn : D.attn; };
+const attnMapsOf = at => at.maps || (D.attnPool && D.attnPool[`${at.qx},${at.qy}`]) || [];
+
+/* ================= 図（SVG）の配置 ================= */
+const NW = 184, NH = 52, CGAP = 58, TOP = 64, DET_H = 120;
+const SW = 150, SH = 34, SGX = 12, SGY = 20, SHEAD = 28, SPAD = 12;
+const subCache = {};
+function nodeDims() {
+  if (thumbSize <= 48) return { nw: Math.max(NW, thumbSize + 142), nh: Math.max(NH, thumbSize + 22), stack: false };
+  return { nw: Math.max(NW, thumbSize + 24), nh: 22 + thumbSize + 20, stack: true };
+}
+function subLayout(i) {
+  if (subCache[i]) return subCache[i];
+  const units = OPS[i].units, ins = [];
+  units.forEach(u => u.ext.forEach(e => { if (!ins.includes(e)) ins.push(e); }));
+  const depth = [];
+  units.forEach((u, k) => { depth[k] = Math.max(0, ...u.srcs.map(s => depth[s])) + 1; });
+  const levels = [ins.map(n => ({ io: n }))];
+  units.forEach((u, k) => { (levels[depth[k]] ||= []).push({ u: k }); });
+  for (let d = 0; d < levels.length; d++) levels[d] ||= [];
+  const per = Math.max(...levels.map(l => l.length));
+  const w = Math.max(NW + 60, SPAD * 2 + per * SW + (per - 1) * SGX, `L${i} · self.model[${i}] · ${spec(i)}`.length * 6 + 84);
+  const h = SHEAD + SPAD + levels.length * SH + (levels.length - 1) * SGY + SPAD;
+  const pos = { io: {}, u: [] };
+  levels.forEach((lv, d) => {
+    if (d > 0) {
+      const bx = n => { const u = units[n.u], xs = [...u.srcs.map(s => pos.u[s].cx), ...u.ext.map(e => pos.io[e].cx)]; return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : w / 2; };
+      lv.forEach(n => n.bx = bx(n)); lv.sort((a, b) => a.bx - b.bx);
+    }
+    const tot = lv.length * SW + (lv.length - 1) * SGX; let x = (w - tot) / 2;
+    const y = SHEAD + SPAD + d * (SH + SGY);
+    lv.forEach(n => { const p = { x, y, w: SW, h: SH, cx: x + SW / 2 }; if (n.io) pos.io[n.io] = p; else pos.u[n.u] = p; x += SW + SGX; });
+  });
+  return subCache[i] = { w, h, pos, ins };
+}
+
+let geo = null, zoom = 1;
+function layout() {
+  const { nw, nh } = nodeDims(), COMPACT_H = 42;
+  const rowH = Array(11).fill(COMPACT_H + 14), colW = [NW, NW, NW, NW], sizes = {};
+  for (let i = 0; i < N; i++) {
+    let w, h;
+    if (expanded.has(i)) { const s = subLayout(i); w = s.w; h = s.h; }
+    else if (i === 23) { w = NW; h = DET_H; }
+    else if (hasImg(i)) { w = nw; h = nh; }
+    else { w = NW; h = COMPACT_H; }
+    sizes[i] = { w, h };
+    rowH[ROW[i]] = Math.max(rowH[ROW[i]], h + (expanded.has(i) ? 18 : 14));
+    colW[COL(i)] = Math.max(colW[COL(i)], w);
+  }
+  const rowY = [TOP]; for (let r = 1; r <= 11; r++) rowY[r] = rowY[r - 1] + rowH[r - 1];
+  const colX = [24]; for (let c = 1; c < 4; c++) colX[c] = colX[c - 1] + colW[c - 1] + CGAP;
+  const box = {};
+  for (let i = 0; i < N; i++) {
+    const c = COL(i), r = ROW[i], cx = colX[c] + colW[c] / 2, { w, h } = sizes[i];
+    const y = expanded.has(i) ? rowY[r] : rowY[r] + (rowH[r] - 14 - h) / 2;
+    box[i] = { x: cx - w / 2, y, w, h, cx };
+  }
+  box[-1] = { x: box[0].cx - 22, y: Math.max(20, box[0].y - 40), w: 44, h: 22, cx: box[0].cx };
+  const bottom = Math.max(...Object.values(box).map(b => b.y + b.h));
+  return { box, W: colX[3] + colW[3] + 30, H: bottom + 24, colX, colW, rowY };
+}
+function portY(i, box) { return box.y + (expanded.has(i) ? 26 : box.h / 2); }
+function edgePath(a, b, k, nIn) {
+  const A = geo.box[a], B = geo.box[b];
+  if (a < 0 || COL(a) === COL(b)) {
+    if (B.y > A.y) return `M${A.cx},${A.y + A.h} L${B.cx},${B.y - 2}`;
+    return `M${A.cx},${A.y} L${B.cx},${B.y + B.h + 2}`;
+  }
+  const sy = portY(a, A);
+  const ty = b === 23 && !expanded.has(23) ? B.y + 46 + k * 20 : portY(b, B) + (nIn > 1 ? (k - (nIn - 1) / 2) * 10 : 0);
+  const xm = B.x - 14 - k * 9;
+  return `M${A.x + A.w},${sy} L${xm},${sy} L${xm},${ty} L${B.x - 2},${ty}`;
+}
+
+/* ---------- 左図の中間画像表示トグル ---------- */
+const LAYER_GROUPS = [
+  { name: "Backbone", ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+  { name: "FPN", ids: [11, 12, 13, 14, 15, 16] },
+  { name: "PAN", ids: [17, 18, 19, 20, 21, 22] },
+];
+function updateLayerVisBtn() {
+  const btn = $("layer-vis-btn");
+  btn.textContent = `画像表示 ${23 - hiddenImgs.size}/23`;
+  btn.classList.toggle("filtered", hiddenImgs.size > 0 && !layerDrawerOpen);
+  btn.classList.toggle("active", layerDrawerOpen);
+  btn.setAttribute("aria-expanded", String(layerDrawerOpen));
+}
+function toggleLayerDrawer(open) {
+  layerDrawerOpen = open ?? !layerDrawerOpen;
+  $("layer-drawer").hidden = !layerDrawerOpen;
+  updateLayerVisBtn();
+  if (layerDrawerOpen) renderLayerDrawer();
+}
+function renderLayerDrawer() {
+  $("layer-groups").innerHTML = LAYER_GROUPS.map((g, gi) => {
+    const allOff = g.ids.every(i => hiddenImgs.has(i));
+    const chips = g.ids.map(i => `<button type="button" class="lv-chip fam-${famOf(i)}${hiddenImgs.has(i) ? " off" : ""}" data-lvis="${i}" title="L${i} ${esc(NAME[i])} の画像を ON/OFF"><b>L${i}</b>${esc(NAME[i])}</button>`).join("");
+    return `<div class="lg-row"><button type="button" class="lg-head${allOff ? " off" : ""}" data-lgrp="${gi}" title="${g.name} の画像をまとめて切替">${g.name}</button><div class="lg-chips">${chips}</div></div>`;
+  }).join("");
+}
+function toggleLayerImg(i, hide) {
+  if (i < 0 || i >= 23) return;
+  const wantHide = hide ?? !hiddenImgs.has(i);
+  if (wantHide) hiddenImgs.add(i); else hiddenImgs.delete(i);
+  if (layerDrawerOpen) renderLayerDrawer();
+  renderDiagram();
+}
+function applyLayerPreset(kind) {
+  hiddenImgs.clear();
+  const keeps = { key: new Set([0, 1, 4, 6, 10, 16, 19, 22]), det: new Set([16, 19, 22]), backbone: new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), none: new Set() };
+  if (kind in keeps) for (let i = 0; i < 23; i++) if (!keeps[kind].has(i)) hiddenImgs.add(i);
+  if (layerDrawerOpen) renderLayerDrawer();
+  renderDiagram();
+}
+
+const svgThumb = {};
+function renderDiagram() {
+  geo = layout();
+  updateLayerVisBtn();
+  const G = geo, el = $("canvas");
+  let s = `<defs><marker id="ar" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" class="arrow"/></marker>
+    <marker id="ars" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" class="arrow-skip"/></marker></defs>`;
+  const inCol = c => [...Array(N).keys()].filter(i => COL(i) === c);
+  COLS.forEach((t, c) => {
+    const top = Math.min(...inCol(c).map(i => G.box[i].y)), bot = Math.max(...inCol(c).map(i => G.box[i].y + G.box[i].h));
+    s += `<text class="col-title" x="${G.colX[c] + G.colW[c] / 2}" y="14" text-anchor="middle">${t}</text>`;
+    s += `<rect class="group-box" x="${G.colX[c] - 12}" y="${top - 12}" width="${G.colW[c] + 24}" height="${bot - top + 24}" rx="9"/>`;
+  });
+  for (let i = 0; i < N; i++) {
+    const ins = inputsOf(i);
+    ins.forEach((j, k) => {
+      const skip = j >= 0 && COL(j) !== COL(i);
+      s += `<path class="edge${skip ? " skip" : ""}" d="${edgePath(j, i, k, ins.length)}" marker-end="url(#${skip ? "ars" : "ar"})"/>`;
+    });
+  }
+  const tagged = new Set();
+  for (let i = 0; i < N; i++) for (const j of inputsOf(i)) if (j >= 0 && COL(j) !== COL(i) && !tagged.has(j)) {
+    tagged.add(j); const A = G.box[j];
+    s += `<text class="tag" x="${A.x + A.w + 4}" y="${portY(j, A) - 4}">${vname(j)}</text>`;
+  }
+  const X = G.box[-1];
+  s += `<g class="node io fam-structure${sel.layer === -1 ? " lit" : ""}" data-l="-1"><title>入力画像 x</title><rect class="face" x="${X.x}" y="${X.y}" width="${X.w}" height="${X.h}" rx="11"/><text class="io-t" x="${X.cx}" y="${X.y + 15}" text-anchor="middle">x</text></g>`;
+  s += `<text class="tag" x="${X.x + X.w + 6}" y="${X.y + 14}">(1,3,640,640)</text>`;
+  for (let i = 0; i < N; i++) s += expanded.has(i) ? subSVG(i) : nodeSVG(i);
+  el.innerHTML = `<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${G.W} ${G.H}">${s}</svg>`;
+  fit();
+  $("collapse-all").hidden = !expanded.size;
+  const cd = clsData(), dc = $("diag-cls");
+  if (cd) { dc.hidden = false; dc.innerHTML = `<span class="det-dot" style="background:${CLS_COLOR(cd.name)}"></span>${esc(cd.name)} で表示中 ×`; }
+  else dc.hidden = true;
+  for (const im of el.querySelectorAll("image[data-thumb]")) {
+    const i = +im.dataset.thumb, src = layerMapSrc(i), k = thumbKey(i);
+    if (!svgThumb[k]) colorURL(src).then(u => { if (layerMapSrc(i) === src) { svgThumb[k] = u; im.setAttribute("href", u); } });
+  }
+}
+function fit() {
+  const el = $("canvas"), svg = el.querySelector("svg"); if (!svg || !geo) return;
+  zoom = Math.min(1, Math.max(0.6, (el.clientWidth - 12) / geo.W));
+  svg.setAttribute("width", geo.W * zoom); svg.setAttribute("height", geo.H * zoom);
+}
+new ResizeObserver(() => fit()).observe($("canvas"));
+function markDiagram() {
+  for (const n of $("canvas").querySelectorAll(".node")) {
+    const l = +n.dataset.l, u = n.dataset.u !== undefined ? +n.dataset.u : null;
+    n.classList.toggle("lit", !n.classList.contains("pin") && l === sel.layer && u === sel.unit);
+  }
+}
+function nodeSVG(i) {
+  const b = geo.box[i], lit = sel.layer === i && sel.unit === null ? " lit" : "", [, C, H, W] = outShape(i);
+  const showIm = hasImg(i), noImgCls = i < 23 && !showIm ? " no-img" : "";
+  let s = `<g class="node fam-${famOf(i)}${lit}${noImgCls}" data-l="${i}"><title>${esc(spec(i))}（ダブルクリックで中身を展開）</title>`;
+  s += `<rect class="face" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="5"/>`;
+  s += `<text class="lidx" x="${b.x + 6}" y="${b.y + 12}">L${i}</text>`;
+  if (i < 23) s += `<text class="hide-btn" data-toggle-img="${i}" x="${b.x + b.w - 22}" y="${b.y + 13}" text-anchor="end"><title>${showIm ? "この層の画像を非表示にする" : "この層の画像を表示する"}</title>${showIm ? "◫×" : "◫+"}</text>`;
+  s += `<text class="exp" data-exp="${i}" x="${b.x + b.w - 7}" y="${b.y + 14}" text-anchor="end">⊞</text>`;
+  if (i < 23) {
+    const cin = inputsOf(i).reduce((a, j) => a + outShape(j)[1], 0), k = thumbKey(i), ts = thumbSize;
+    if (!showIm) {
+      s += `<text class="label" x="${b.cx}" y="${b.y + 20}" text-anchor="middle">${esc(NAME[i])}</text>`;
+      s += `<text class="sub-l" x="${b.cx}" y="${b.y + 34}" text-anchor="middle">${cin}→${C} · ${H}×${W}</text>`;
+    } else if (nodeDims().stack) {
+      s += `<text class="label" x="${b.cx}" y="${b.y + 14}" text-anchor="middle">${esc(NAME[i])}</text>`;
+      s += `<image data-thumb="${i}" x="${b.cx - ts / 2}" y="${b.y + 21}" width="${ts}" height="${ts}" href="${svgThumb[k] || layerMapSrc(i)}" preserveAspectRatio="none"/>`;
+      s += `<text class="sub-l" x="${b.cx}" y="${b.y + 21 + ts + 14}" text-anchor="middle">${cin}→${C} · ${H}×${W}</text>`;
+    } else {
+      const tx = b.x + (7 + ts + 6 + b.w - 6) / 2, cy = b.y + 16 + ts / 2;
+      s += `<image data-thumb="${i}" x="${b.x + 7}" y="${b.y + 16}" width="${ts}" height="${ts}" href="${svgThumb[k] || layerMapSrc(i)}" preserveAspectRatio="none"/>`;
+      s += `<text class="label" x="${tx}" y="${cy - 4}" text-anchor="middle">${esc(NAME[i])}</text>`;
+      s += `<text class="sub-l" x="${tx}" y="${cy + 11}" text-anchor="middle">${cin}→${C} · ${H}×${W}</text>`;
+    }
+  } else {
+    s += `<text class="label" x="${b.cx}" y="${b.y + 30}" text-anchor="middle">Detect Head</text>`;
+    ["P3/8 · 80×80 · 小", "P4/16 · 40×40 · 中", "P5/32 · 20×20 · 大"].forEach((t, k) => { s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${t}</text>`; });
+    s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">→ (1,84,8400) → NMS</text>`;
+  }
+  return s + "</g>";
+}
+function subSVG(i) {
+  const b = geo.box[i], S = subLayout(i), units = OPS[i].units, ox = b.x, oy = b.y;
+  let s = `<g class="fam-${famOf(i)}"><rect class="outer" x="${ox}" y="${oy}" width="${b.w}" height="${b.h}" rx="9" data-l="${i}"/>`;
+  s += `<text class="outer-head" x="${ox + 10}" y="${oy + 17}">L${i} · self.model[${i}] · ${esc(spec(i))}</text>`;
+  s += `<text class="outer-close" data-exp="${i}" x="${ox + b.w - 10}" y="${oy + 17}" text-anchor="end">⊟ 閉じる</text></g>`;
+  const P = (p, end) => end ? [ox + p.cx, oy + p.y - 2] : [ox + p.cx, oy + p.y + p.h];
+  const curve = (a, c) => { const my = (a[1] + c[1]) / 2; return `M${a[0]},${a[1]} C${a[0]},${my} ${c[0]},${my} ${c[0]},${c[1]}`; };
+  const bow = (a, c, n) => { const o = 30 + n * 12; return `M${a[0]},${a[1]} C${a[0] - o},${a[1] + 24} ${c[0] - o},${c[1] - 24} ${c[0]},${c[1]}`; };
+  units.forEach((u, k) => {
+    const to = P(S.pos.u[k], true); let nb = 0;
+    u.srcs.forEach(j => {
+      const from = P(S.pos.u[j]), far = S.pos.u[k].y - S.pos.u[j].y > SH + SGY + 1;
+      s += `<path class="edge sub" d="${far && Math.abs(from[0] - to[0]) < SW / 2 ? bow(from, to, nb++) : curve(from, to)}" marker-end="url(#ar)"/>`;
+    });
+    u.ext.forEach(e => { s += `<path class="edge sub" d="${curve(P(S.pos.io[e]), to)}" marker-end="url(#ar)"/>`; });
+  });
+  for (const n of S.ins) {
+    const p = S.pos.io[n], j = n === "x" ? -1 : +n.slice(1);
+    s += `<g class="node io pin fam-structure" data-l="${j}"><title>${n}: ${j < 0 ? "入力画像" : "L" + j + " の出力"}</title><rect class="face" x="${ox + p.x + 28}" y="${oy + p.y + 3}" width="${p.w - 56}" height="${p.h - 6}" rx="13"/>`;
+    s += `<text class="ulabel" x="${ox + p.cx}" y="${oy + p.y + 16}" text-anchor="middle">${n}</text><text class="ushape" x="${ox + p.cx}" y="${oy + p.y + 27}" text-anchor="middle">${outShape(j).slice(1).join("×")}</text></g>`;
+  }
+  units.forEach((u, k) => {
+    const p = S.pos.u[k], lit = sel.layer === i && sel.unit === k ? " lit" : "", last = k === units.length - 1 ? " last" : "";
+    const lhs = u.lhs.includes(",") ? u.lhs.replace(/_0,.*$/, "_*") : u.lhs;
+    s += `<g class="node unit fam-${UFAM[u.kind] || "structure"}${lit}${last}" data-l="${i}" data-u="${k}"><title>${esc(u.lhs + " = " + u.rhs)}</title>`;
+    s += `<rect class="face" x="${ox + p.x}" y="${oy + p.y}" width="${p.w}" height="${p.h}" rx="${u.kind === "conv" ? 4 : 14}"/>`;
+    s += `<text class="ulabel" x="${ox + p.cx}" y="${oy + p.y + 14}" text-anchor="middle">${esc(unitLabel(u))}</text>`;
+    s += `<text class="ushape" x="${ox + p.cx}" y="${oy + p.y + 27}" text-anchor="middle">${esc(lhs)} · ${dimsShort(u.out)}</text></g>`;
+  });
+  return s;
+}
+
+/* ================= コード ================= */
+const PAD1 = 40, PAD2 = 46;
+function hl(t) {
+  const h = t.indexOf("#"), code = h < 0 ? t : t.slice(0, h), cm = h < 0 ? "" : t.slice(h);
+  const c = esc(code).replace(/(\b(?:def|class|return|import|as|self)\b)|(\b(?:F|torch|nn)\.\w+|\.(?:chunk|split|view|reshape|transpose|softmax|unsqueeze|sigmoid)(?=\())|(\bx\d*\b)/g,
+    (m, k, f, x) => k ? `<span class="k">${k}</span>` : f ? `<span class="f">${f}</span>` : `<span class="v">${x}</span>`);
+  return c + (cm ? `<span class="c">${esc(cm)}</span>` : "");
+}
+const pad = (s, n) => s.length >= n ? s + "  " : s + " ".repeat(n - s.length);
+function codeLines() {
+  const L = [], add = (text, o = {}) => L.push({ text, ...o });
+  add(`# YOLO11n の計算モデル: ultralytics DetectionModel の順伝播を層ごとに書き下したもの`, { plain: 1 });
+  add(`# パラメータ ${fmt(D.total_params)} 個 · 行末の ⊞ か行のダブルクリックで、その層を PyTorch の演算に展開`, { plain: 1 });
+  add(`import torch, torch.nn.functional as F`, { plain: 1 });
+  add(``, { plain: 1 });
+  add(`class YOLO11n(DetectionModel):`, { plain: 1 });
+  add(`    def forward(self, x):                   # x: (1,3,640,640) RGB 0〜1, letterbox 済み`, { layer: -1 });
+  const SEC = { 0: "Backbone (L0–L10): 解像度を 1/32 まで下げながら特徴を作る", 11: "Neck · FPN (L11–L16): 拡大して浅い層と合流（上向き）", 17: "Neck · PAN (L17–L22): 縮小して深い層と合流（下向き）", 23: "Head (L23): 3 つの解像度で箱とクラスを予測" };
+  for (let i = 0; i < N; i++) {
+    if (SEC[i]) add(`        # === ${SEC[i]} ===`, { plain: 1 });
+    const ins = inputsOf(i).map(vname), arg = ins.length > 1 ? `[${ins.join(", ")}]` : ins[0], ex = expanded.has(i);
+    add(pad(`        x${i} = self.model[${i}](${arg})`, PAD1) + pad(`# L${i} ${spec(i)}`, PAD2) + `→ ${tup(outShape(i))}`, { layer: i, head: ex, tg: ex ? "⊟" : "⊞" });
+    if (ex) {
+      add(`            # ── self.model[${i}] の中身（重みの名前は self.model[${i}] からの相対）──`, { layer: i, sub: 1 });
+      OPS[i].units.forEach((u, k) => add(pad(`            ${u.lhs} = ${u.rhs}`, 64) + `# ${u.cmt ? u.cmt + " " : ""}→ ${shapeTxt(u.out)}`, { layer: i, unit: k, sub: 1 }));
+    }
+  }
+  add(`        return x23                          # (1,84,8400) → NMS（conf 0.25, IoU 0.7）で箱にする`, { layer: 23 });
+  return L;
+}
+function renderCode(scroll = true) {
+  let n = 0, sn = 0, html = "";
+  for (const l of codeLines()) {
+    const no = l.sub ? `${n}.${++sn}` : (sn = 0, ++n);
+    const isSel = !l.plain && sel.layer === l.layer && (l.unit === undefined ? sel.unit === null && !l.sub : sel.unit === l.unit);
+    const cls = [l.plain ? "plain" : "", l.sub ? "sub" : "", l.head ? "head" : "", isSel ? "sel" : ""].filter(Boolean).join(" ");
+    html += `<div class="${cls}"${l.layer !== undefined ? ` data-l="${l.layer}"` : ""}${l.unit !== undefined ? ` data-u="${l.unit}"` : ""}><span class="no">${no}</span><code>${hl(l.text)}</code>${l.tg ? ` <span class="tg" data-exp="${l.layer}" title="${l.tg === "⊞" ? "この層を PyTorch の演算に展開" : "折りたたむ"}">${l.tg}</span>` : ""}</div>`;
+  }
+  $("code-pre").innerHTML = html;
+  if (scroll) { const s = $("code-pre").querySelector(".sel"); if (s) s.scrollIntoView({ block: "nearest" }); }
+}
+
+/* ================= 値（右下） ================= */
+const CLS_UNITS = { 17: [0], 23: [1], 29: [2], 46: [0, 1, 2] };
+function renderValues() {
+  const body = $("val-body");
+  $("mode-sel").classList.toggle("active", mode === "sel"); $("mode-all").classList.toggle("active", mode === "all");
+  if (mode === "all") return renderAll(body);
+  const i = sel.layer, cd = clsData(), fBoxes = filteredBoxes();
+  const cardTitle = cd ? `入力 · ch${cd.id} ${esc(cd.name)}（${fBoxes.length ? fBoxes.length + "個" : fmtScore(cd.maxscore)}）` : `入力画像${D.boxes.length ? " + 検出結果" : ""}`;
+  const heatBtn = cd ? `L${i} の ${esc(cd.name)} 寄与を重ねる` : `L${i} の反応を重ねる`;
+  const card = `<div class="input-card" id="input-card"><div class="card-head"><span class="card-title">${cardTitle}</span><span class="card-shape">(1,3,640,640)</span></div>
+    <canvas id="in-canvas" width="640" height="640"></canvas>
+    <div class="mini-row"><button type="button" class="mini${showHeat && i >= 0 && i < 23 ? "" : " active"}" data-heat="0">入力と検出</button>${i >= 0 && i < 23 ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">${heatBtn}</button>` : ""}</div>
+    <div class="tip">${esc(D.source)} · 元 ${D.orig[0]}×${D.orig[1]}<br>画像をドロップ・貼り付けしても差し替えられる（全層をブラウザで再計算）</div></div>`;
+  let d = "";
+  if (sel.unit !== null) d = unitDetail(i, sel.unit);
+  else {
+    const ins = i >= 0 ? inputsOf(i) : [];
+    d += `<div class="hdr fam-${famOf(i)}"><span class="badge">${i < 0 ? "入力 x" : `L${i} · ${typ(i)}`}</span>${i >= 0 ? `<span class="spec">${esc(spec(i))}</span>` : ""}`;
+    if (i >= 0) d += `<button type="button" class="act-btn" data-exp="${i}">${expanded.has(i) ? "⊟ 展開を閉じる" : "⊞ PyTorch の演算に展開"}</button>`;
+    if (i === 23) d += `<a class="act-btn" href="detect_head_viz.html" style="text-decoration:none;display:inline-flex;align-items:center">Detect Head 中間層ページ →</a>`;
+    d += `</div><div class="formula">${i >= 0 ? `入力 ${ins.map(j => `${vname(j)} ${tup(outShape(j))}`).join(" + ")} → ` : ""}出力 ${tup(outShape(i))}${i >= 0 ? ` · ${fmt(paramsOf(i))} params` : ""}</div>`;
+    d += `<p class="desc">${descOf(i)}</p>`;
+    if (i >= 0) {
+      const us = usersOf(i);
+      d += `<div class="strip">中身: ${OPS[i].units.map(u => esc(unitLabel(u))).join(" → ")}</div>`;
+      d += `<div class="formula">${ROLE[i] ? ROLE[i] + " · " : ""}${us.length ? `この出力を使う層: ${us.map(j => "L" + j).join(", ")}` : "最終出力"}</div>`;
+    }
+    if (NOTES[i]) d += `<div class="note">${NOTES[i]}</div>`;
+    d += tensorsOf(i);
+  }
+  body.innerHTML = `<div class="val-layout">${card}<div class="detail">${d}</div></div>`;
+  fillValues();
+}
+function tensorsOf(i) {
+  let d = "";
+  const cd = clsData();
+  if (i >= 0 && i < 23) {
+    const l = D.layers[i];
+    if (cd) {
+      const cl = cd.layers[i], mLabel = cd.method === "hirescam" ? "HiResCAM" : "空間相関重み付け";
+      d += `<div class="sec">L${i} の出力 ${tup(outShape(i))} · 「${esc(cd.name)}」に対する寄与（${mLabel}）</div>`;
+      if (cl.active) {
+        d += `<div class="tensors"><div class="tbox"><div class="t">ch${cd.id} ${esc(cd.name)} 寄与マップ</div>${canv(`data-mean="${i}"`, 132)}</div>`;
+        d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-cam-ov="${i}"`, 132)}</div>`;
+        const noImg = [];
+        cl.ch.forEach((c, k) => {
+          const pctTxt = c.share ? ` · ${Math.max(1, Math.round(c.share * 100))}%` : "";
+          if (chImg(i, c)) d += `<div class="tbox"><div class="t">ch ${c.idx}${pctTxt}</div>${canv(`data-ch="${i},${k}"`, 84)}</div>`;
+          else noImg.push(`ch ${c.idx}${pctTxt}`);
+        });
+        d += `</div>`;
+        if (noImg.length) d += `<div class="ch-list"><span class="formula" style="align-self:center">寄与上位チャンネル:</span>${noImg.map(t => `<span class="ch-tag">${esc(t)}</span>`).join("")}</div>`;
+        d += `<div class="formula">${esc(cd.targetInfo)}。${cd.method === "hirescam" ? "勾配 × 活性値（<code>ReLU(Σ ∂y/∂A · A)</code>）で寄与を計算し、寄与が大きい順にチャンネルを表示。" : "出力のクラス確信度マップとの空間相関が大きいチャンネルで重み付けして表示（ブラウザ推論では逆伝播なしの近似）。"}</div>`;
+      } else {
+        d += `<div class="note">「${esc(cd.name)}」の最大反応アンカーは L${i} の出力を経由しないため、この層からの寄与は 0 です（${esc(cd.targetInfo)}）。</div>`;
+        d += `<div class="tensors"><div class="tbox"><div class="t">参考: 全 ${l.C}ch の |値| 平均</div>${canv(`data-raw-mean="${i}"`, 132)}</div></div>`;
+      }
+    } else {
+      d += `<div class="sec">L${i} の出力 ${tup(outShape(i))} · ${D.sample ? esc(D.source) : "読み込んだ画像"}で実際に計算した値</div><div class="tensors">`;
+      d += `<div class="tbox"><div class="t">全 ${l.C}ch の |値| 平均</div>${canv(`data-mean="${i}"`, 132)}</div>`;
+      l.ch.forEach((c, k) => { d += `<div class="tbox"><div class="t">ch ${c.idx}</div>${canv(`data-ch="${i},${k}"`, 84)}</div>`; });
+      d += `</div><div class="formula">ばらつき（標準偏差）が大きい順に 8 チャンネル。明るいほど値が大きい。</div>`;
+    }
+  }
+  if (i === 10) {
+    const at = activeAttn();
+    d += `<div class="sec">自己注意の重み: 「${esc(at.qname)}」の中心のマス（白枠）が、400 マスのどこを見ているか</div><div class="tensors">`;
+    for (let h = 0; h < at.heads; h++) d += `<div class="tbox"><div class="t">head ${h} · softmax(q·k/√32)</div>${canv(`data-attn="${h}"`, 168)}</div>`;
+    d += `</div>`;
+  }
+  if (i === 23) {
+    const lvs = activeLevels(), fCands = filteredCands(), fBoxes = filteredBoxes(), f = activeDfl();
+    d += renderClassQuickBar(D, selCls);
+    d += `<div class="sec">${cd ? `クラス ch ${cd.id}「${esc(cd.name)}」の確信度（sigmoid 後）· 解像度ごと（3 スケール共通基準）` : "クラス（80ch）の最大確信度（sigmoid 後）· 解像度ごと"}</div><div class="tensors">`;
+    lvs.forEach((v, k) => { d += `<div class="tbox"><div class="t">P${k + 3}/${v.stride} · ${v.H}×${v.W} · 最大 ${fmtScore(v.maxscore)}</div>${canv(`data-level="${k}"`, 150)}</div>`; });
+    d += `</div><div class="sec">NMS${cd ? `（ch ${cd.id}: ${esc(cd.name)}）` : ""}: 確信度 0.25 以上の候補 ${fCands.length} 個 → 重なりを除いて ${fBoxes.length} 個</div><div class="tensors">`;
+    d += `<div class="tbox"><div class="t">候補 ${fCands.length} 個</div>${canv(`id="fig-cand"`, 180)}</div><div class="tbox"><div class="t">NMS 後 ${fBoxes.length} 個</div>${canv(`id="fig-final"`, 180)}</div>`;
+    const listHtml = fBoxes.length
+      ? fBoxes.slice(0, 12).map(b => `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}" title="${selCls === b.cls ? "クリックで全クラスに戻す" : "クリックでこのクラスに絞る"}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
+        + (fBoxes.length > 12 ? `<div class="formula">ほか ${fBoxes.length - 12} 個</div>` : "")
+      : `<div class="formula">${cd ? `ch ${cd.id}「${esc(cd.name)}」は確信度 0.25 以上の検出なし（全 8400 マス中の最大確信度 ${fmtScore(cd.maxscore)}）。下の DFL は最大反応アンカーの予測。` : "確信度 0.25 以上の検出なし"}</div>`;
+    d += `<div class="det-list" style="flex:1;min-width:190px">${listHtml}</div></div>`;
+    d += `<div class="sec">DFL: 箱の 4 辺を 16 段階の確率分布で予測し、期待値を距離にする（${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3} のマス (${f.gx}, ${f.gy}) · stride ${f.stride}）</div>`;
+    d += `<div class="tensors"><div class="tbox dfl">${dflSVG(f)}</div><div class="tbox"><div class="t">期待値 × ${f.stride} = 中心からの距離</div>${canv(`id="fig-dfl"`, 180)}</div></div>`;
+  }
+  if (i === -1) d += `<div class="sec">チャンネルごとの値</div><div class="tensors">${["R", "G", "B"].map((c, k) => `<div class="tbox"><div class="t">x[0, ${k}] (${c})</div>${canv(`data-rgb="${k}"`, 120)}</div>`).join("")}</div>`;
+  return d;
+}
+function unitDetail(i, k) {
+  const u = OPS[i].units[k], last = k === OPS[i].units.length - 1;
+  let d = `<div class="hdr fam-${UFAM[u.kind] || "structure"}"><span class="badge">L${i} · ${esc(u.lhs)}</span><span class="spec">${esc(unitLabel(u))}</span>
+    <button type="button" class="act-btn" data-up="${i}">↑ L${i} 全体に戻る</button></div>`;
+  d += `<div class="codeline">${hl(`${u.lhs} = ${u.rhs}`)}</div>`;
+  const srcs = [...u.ext, ...u.srcs.map(j => OPS[i].units[j].lhs)];
+  d += `<div class="formula">入力 ${srcs.map(esc).join(", ") || "（定数）"} → 出力 ${shapeTxt(u.out)}${u.params ? ` · ${fmt(u.params)} params` : ""}</div>`;
+  d += `<div class="sec">実際に呼ばれた PyTorch の関数（${u.ops.length} 回）</div><table class="ops">`;
+  for (const o of u.ops) {
+    const rep = o.repr ? (o.repr.startsWith("SiLU") ? "nn.SiLU()" : "nn." + o.repr.replace(/, eps=.*\)$/, ")")) : "";
+    d += `<tr><td class="fn">${esc(o.op)}</td><td><div><b>${esc(o.path)}</b> <span style="color:var(--muted)">(${esc(o.mod)})</span></div>`;
+    if (rep) d += `<div>${esc(rep)}${o.params ? ` · ${fmt(o.params)} params` : ""}</div>`;
+    d += `<div style="color:var(--muted)">${o.ins.map(shapeTxt).join(" , ")} → ${shapeTxt(o.out)}</div>`;
+    if (o.code) d += `<div class="src">${esc(o.code.file)}:${o.code.line}  <b>${esc(o.code.text)}</b></div>`;
+    if (o.site) d += `<div class="src">← ${esc(o.site.file)}:${o.site.line}  ${esc(o.site.text)}</div>`;
+    d += `</td></tr>`;
+  }
+  d += `</table>`;
+  if (u.ops.some(o => o.op === "F.batch_norm")) d += `<div class="formula">F.batch_norm の実際の引数: (input, bn.running_mean, bn.running_var, bn.weight, bn.bias, training=False, eps=0.001)</div>`;
+  if (NOTES[i]) d += `<div class="note">${NOTES[i]}</div>`;
+  if (last) d += `<div class="formula">この演算の出力が L${i} の出力 ${vname(i)} になる。</div>` + tensorsOf(i);
+  else d += unitTensors(i, k);
+  return d;
+}
+function unitTensors(i, k) {
+  const vs = UVALS[i] && UVALS[i][k], u = OPS[i].units[k], cd = clsData();
+  let head = "";
+  if (i === 23 && CLS_UNITS[k]) {
+    const lvs = activeLevels();
+    head += renderClassQuickBar(D, selCls);
+    head += `<div class="sec">${cd ? `クラス ch ${cd.id}「${esc(cd.name)}」の確信度（sigmoid 後）` : "全 80 クラスの最大確信度（sigmoid 後）"}</div><div class="tensors">`;
+    for (const li of CLS_UNITS[k]) {
+      const v = lvs[li];
+      head += `<div class="tbox"><div class="t">P${li + 3}/${v.stride} · ${v.H}×${v.W} · 最大 ${fmtScore(v.maxscore)}</div>${canv(`data-level="${li}"`, 150)}</div>`;
+    }
+    head += `</div>`;
+  }
+  if (!vs) return head;
+  if (!D.sample) return head + `<div class="formula">層の途中の演算の値は、サンプル画像（${esc(SAMPLE.source)}）で計算したものだけを持っている。「サンプルに戻す」を押すと表示される。読み込んだ画像では層の出力（最後の演算）だけを計算する。</div>`;
+  const names = u.lhs.split(", ");
+  let d = head + (cd && !(i === 23 && CLS_UNITS[k]) ? `<div class="formula">※ 層内の途中演算の値はクラス非依存の実際の出力テンソルです。「${esc(cd.name)}」別の寄与は L${i} 全体（または最後の演算）で確認できます。</div>` : "");
+  vs.forEach((v, o) => {
+    const shape = Array.isArray(u.out[0]) ? u.out[o] : u.out;
+    d += `<div class="sec">${esc(names[o] || u.lhs)} ${tup(shape)} · ${esc(SAMPLE.source)} で実際に計算した値</div><div class="tensors">`;
+    if (v.kind === "map") {
+      d += `<div class="tbox"><div class="t">全 ${shape[1]}ch の |値| 平均</div>${canv(`data-uv="${i},${k},${o},m"`, 132)}</div>`;
+      v.ch.forEach((c, j) => { d += `<div class="tbox"><div class="t">ch ${c.idx}</div>${canv(`data-uv="${i},${k},${o},${j}"`, 84)}</div>`; });
+    } else {
+      const dw = 300, dh = Math.max(44, Math.min(170, Math.round(dw * v.rows / v.cols)));
+      d += `<div class="tbox"><div class="t">${fmt(v.rows)} 行 × ${fmt(v.cols)} 列に並べた値</div>${canv(`data-uv="${i},${k},${o},m"`, dw, dh)}</div>`;
+    }
+    d += `<div class="tbox dfl">${histSVG(v, "値の分布（橙の線 = 0）", 168)}</div></div>`;
+  });
+  d += `<div class="formula">${vs[0].kind === "map" ? "ばらつき（標準偏差）が大きい順に 4 チャンネル。" : "最後の次元を横に、それより前の次元をまとめて縦に並べた。"}明るいほど値が大きい。</div>`;
+  return d;
+}
+async function fillValues() {
+  const body = $("val-body"), i = sel.layer, cd = clsData();
+  const fBoxes = filteredBoxes(), fCands = filteredCands(), lvs = activeLevels(), at = activeAttn(), dfl = activeDfl();
+  const drawTarget = (g, s, lw, label) => {
+    if (fBoxes.length) drawBoxes(g, fBoxes, D.names, s, lw, label);
+    else if (cd) drawDflAnchorBox(g, dfl, s, lw, label);
+  };
+  const ic = $("in-canvas");
+  if (ic) {
+    if (showHeat && i >= 0 && i < 23) overlay(ic, layerMapSrc(i), 0.72).then(g => drawTarget(g, 1, 2, false));
+    else overlay(ic, null).then(g => drawTarget(g, 1, 4, true));
+  }
+  for (const c of body.querySelectorAll("canvas[data-mean]")) colorized(layerMapSrc(+c.dataset.mean), c);
+  for (const c of body.querySelectorAll("canvas[data-raw-mean]")) colorized(D.layers[+c.dataset.rawMean].mean, c);
+  for (const c of body.querySelectorAll("canvas[data-cam-ov]")) overlay(c, layerMapSrc(+c.dataset.camOv), 0.72, 320).then(g => drawTarget(g, 0.5, 1.8, false));
+  for (const c of body.querySelectorAll("canvas[data-ch]")) {
+    const [l, k] = c.dataset.ch.split(",").map(Number);
+    const list = cd ? cd.layers[l].ch : D.layers[l].ch, src = list[k] && chImg(l, list[k]);
+    if (src) colorized(src, c);
+  }
+  for (const c of body.querySelectorAll("canvas[data-uv]")) {
+    const [l, k, o, w] = c.dataset.uv.split(","), v = UVALS[l][k][+o];
+    colorized(w === "m" ? (v.kind === "map" ? v.mean_img : v.img) : v.ch[+w].img, c);
+  }
+  for (const c of body.querySelectorAll("canvas[data-level]")) overlay(c, lvs[+c.dataset.level].heat, 0.72, 320);
+  const atMaps = attnMapsOf(at);
+  for (const c of body.querySelectorAll("canvas[data-attn]")) overlay(c, atMaps[+c.dataset.attn], 0.75, 320).then(g => {
+    const s = 320 / at.W; g.strokeStyle = "#fff"; g.lineWidth = 2.5; g.strokeRect(at.qx * s, at.qy * s, s, s);
+  });
+  const fc = $("fig-cand"); if (fc) overlay(fc, null, 0, 320).then(g => { g.globalAlpha = 0.6; drawBoxes(g, fCands, D.names, 0.5, 1.5, false); g.globalAlpha = 1; });
+  const ff = $("fig-final"); if (ff) overlay(ff, null, 0, 320).then(g => drawTarget(g, 0.5, 2, true));
+  const fd = $("fig-dfl"); if (fd) drawDflFigure(fd, D.image, dfl);
+  for (const c of body.querySelectorAll("canvas[data-rgb]")) {
+    const k = +c.dataset.rgb, im = await loadImg(D.image); c.width = c.height = 160;
+    const g = c.getContext("2d"); g.drawImage(im, 0, 0, 160, 160);
+    const px = g.getImageData(0, 0, 160, 160);
+    for (let p = 0; p < px.data.length; p += 4) { const v = px.data[p + k]; px.data[p] = LUT[v * 3]; px.data[p + 1] = LUT[v * 3 + 1]; px.data[p + 2] = LUT[v * 3 + 2]; }
+    g.putImageData(px, 0, 0);
+  }
+}
+function renderAll(body) {
+  const cd = clsData(), fBoxes = filteredBoxes(), dfl = activeDfl();
+  const hdr = cd ? `各層の「${esc(cd.name)}」に対する寄与（${cd.method === "hirescam" ? "HiResCAM" : "空間相関"}）。クリックでその層を選ぶ。` : `各層の出力（全チャンネルの |値| 平均）。クリックでその層を選ぶ。`;
+  let s = `<div class="formula" style="margin-bottom:8px">${hdr}</div><div class="all">`;
+  s += `<div class="card fam-structure${sel.layer === -1 ? " active" : ""}" data-l="-1"><div class="h"><b>x</b>入力</div><canvas data-final="0"></canvas><div class="s">3×640×640</div></div>`;
+  for (let i = 0; i < N; i++) {
+    const [, C, H, W] = outShape(i);
+    s += `<div class="card fam-${famOf(i)}${sel.layer === i ? " active" : ""}" data-l="${i}"><div class="h"><b>L${i}</b>${esc(NAME[i])}</div>`;
+    if (i < 23) s += `<canvas data-mean="${i}"></canvas><div class="s">${cd && !cd.layers[i].active ? "寄与なし · " : ""}${C}×${H}×${W}</div>`;
+    else s += `<canvas data-final="1"></canvas><div class="s">(1,84,8400) → ${cd && !fBoxes.length ? `最大 ${fmtScore(cd.maxscore)}` : `${fBoxes.length} 個`}</div>`;
+    s += `</div>`;
+  }
+  body.innerHTML = s + "</div>";
+  for (const c of body.querySelectorAll("canvas[data-mean]")) colorized(layerMapSrc(+c.dataset.mean), c);
+  for (const c of body.querySelectorAll("canvas[data-final]")) overlay(c, null, 0, 320).then(g => {
+    if (c.dataset.final === "1") {
+      if (fBoxes.length) drawBoxes(g, fBoxes, D.names, 0.5, 2, false);
+      else if (cd) drawDflAnchorBox(g, dfl, 0.5, 2, false);
+    }
+  });
+}
+
+/* ================= 選択・展開・イベント ================= */
+function strip() {
+  const i = sel.layer, el = $("calc-strip");
+  if (sel.unit !== null) {
+    const u = OPS[i].units[sel.unit];
+    el.innerHTML = `L${i} · ${esc(u.lhs)} = ${esc(u.rhs)} <span class="m">· ${u.ops.map(o => o.op).join(" → ")} · ${shapeTxt(u.out)}</span>`;
+  } else if (i < 0) el.innerHTML = `x · 入力 (1,3,640,640) <span class="m">· ${esc(D.source)} を letterbox</span>`;
+  else el.innerHTML = `L${i} · ${vname(i)} = self.model[${i}](${inputsOf(i).map(vname).join(", ")}) <span class="m">· ${esc(spec(i))} · → ${tup(outShape(i))} · ${fmt(paramsOf(i))} params · PyTorch の演算 ${OPS[i].units.reduce((a, u) => a + u.ops.length, 0)} 回</span>`;
+}
+function renderAllPanes() { renderDiagram(); renderCode(); renderValues(); strip(); }
+function select(layer, unit = null, scrollDiagram = false) {
+  sel = { layer, unit };
+  markDiagram(); renderCode(); renderValues(); strip();
+  if (scrollDiagram) scrollToNode(layer, unit);
+}
+function toggle(i, open) {
+  if (i < 0) return;
+  const want = open ?? !expanded.has(i);
+  if (want) expanded.add(i); else expanded.delete(i);
+  sel = { layer: i, unit: null };
+  renderAllPanes();
+  scrollToNode(i, null);
+}
+function scrollToNode(i, u) {
+  const el = $("canvas"), svg = el.querySelector("svg"); if (!svg || !geo || !geo.box[i]) return;
+  const b = geo.box[i];
+  let x = b.x, y = b.y, w = b.w, h = b.h;
+  if (u !== null && expanded.has(i)) { const p = subLayout(i).pos.u[u]; x += p.x; y += p.y; w = p.w; h = p.h; }
+  x *= zoom; y *= zoom; w *= zoom; h *= zoom;
+  const left = svg.offsetLeft + x, top = svg.offsetTop + y, opt = { behavior: "smooth" };
+  if (left < el.scrollLeft || left + Math.min(w, el.clientWidth - 40) > el.scrollLeft + el.clientWidth) opt.left = Math.max(0, left - 30);
+  if (top < el.scrollTop || top + Math.min(h, el.clientHeight - 80) > el.scrollTop + el.clientHeight) opt.top = Math.max(0, top - 50);
+  if ("left" in opt || "top" in opt) el.scrollTo(opt);
+}
+function badge() {
+  const cd = clsData();
+  if (cd) { $("det-badge").textContent = `表示: ch${cd.id} ${cd.name}` + (cd.count ? ` ×${cd.count}` : ` (${fmtScore(cd.maxscore)})`); return; }
+  const c = {}; for (const b of D.boxes) c[b.name] = (c[b.name] || 0) + 1;
+  $("det-badge").textContent = "検出: " + (D.boxes.length ? Object.entries(c).map(([k, v]) => v > 1 ? `${k}×${v}` : k).join(" · ") : "なし");
+}
+function setClass(val) {
+  const next = val === "" || val === null || val === undefined ? null : +val;
+  if (next !== null && (!D.classes || !D.classes[String(next)])) {
+    if (!D.sample && lastOnnx) D.classes[String(next)] = buildOnnxClass(lastOnnx, next, D.boxes);
+    else return;
+  }
+  selCls = next;
+  clsPicker.syncControls(); badge();
+  renderDiagram(); renderValues(); strip();
+}
+function applyData(nd) {
+  D = nd; if (D.sample) lastOnnx = null;
+  selCls = null;
+  for (const k in svgThumb) delete svgThumb[k];
+  $("sample").hidden = D.sample;
+  clsPicker.populate(); badge();
+  renderDiagram(); renderValues(); strip();
+}
+
+const clsPicker = createClassPicker({ getData: () => D, getSelected: () => selCls, getClassInfo: classInfoOf, onSelect: setClass });
+
+$("canvas").addEventListener("click", e => {
+  const ti = e.target.closest("[data-toggle-img]"); if (ti) { toggleLayerImg(+ti.dataset.toggleImg); return; }
+  const ex = e.target.closest("[data-exp]"); if (ex) { toggle(+ex.dataset.exp); return; }
+  const n = e.target.closest(".node"); if (n) select(+n.dataset.l, n.dataset.u !== undefined ? +n.dataset.u : null);
+});
+$("canvas").addEventListener("dblclick", e => {
+  if (e.target.closest("[data-exp], [data-toggle-img]") || e.target.closest(".node.unit, .node.io")) return;
+  const n = e.target.closest(".node, .outer"); if (n) toggle(+n.dataset.l);
+});
+$("layer-vis-btn").onclick = () => toggleLayerDrawer();
+$("layer-drawer-close").onclick = () => toggleLayerDrawer(false);
+$("layer-drawer").addEventListener("click", e => {
+  const pr = e.target.closest("[data-lpreset]"); if (pr) { applyLayerPreset(pr.dataset.lpreset); return; }
+  const lv = e.target.closest("[data-lvis]"); if (lv) { toggleLayerImg(+lv.dataset.lvis); return; }
+  const lg = e.target.closest("[data-lgrp]");
+  if (lg) {
+    const ids = LAYER_GROUPS[+lg.dataset.lgrp].ids, allOff = ids.every(i => hiddenImgs.has(i));
+    for (const i of ids) { if (allOff) hiddenImgs.delete(i); else hiddenImgs.add(i); }
+    renderLayerDrawer(); renderDiagram();
+  }
+});
+$("code-pre").addEventListener("click", e => {
+  const ex = e.target.closest("[data-exp]"); if (ex) { toggle(+ex.dataset.exp); return; }
+  const r = e.target.closest("div[data-l]"); if (r) select(+r.dataset.l, r.dataset.u !== undefined ? +r.dataset.u : null, true);
+});
+$("code-pre").addEventListener("dblclick", e => { const r = e.target.closest("div[data-l]"); if (r && !r.classList.contains("sub") && +r.dataset.l >= 0) { getSelection()?.removeAllRanges(); toggle(+r.dataset.l); } });
+$("val-body").addEventListener("click", e => {
+  const ex = e.target.closest("[data-exp]"); if (ex) { toggle(+ex.dataset.exp); return; }
+  const up = e.target.closest("[data-up]"); if (up) { select(+up.dataset.up, null, true); return; }
+  const h = e.target.closest("[data-heat]"); if (h) { showHeat = h.dataset.heat === "1"; renderValues(); return; }
+  const op = e.target.closest("[data-open-picker]"); if (op) { clsPicker.toggle(true); return; }
+  const sc = e.target.closest("[data-set-cls]"); if (sc) { setClass(sc.dataset.setCls); return; }
+  const pk = e.target.closest("[data-pick-cls]"); if (pk) { const cid = +pk.dataset.pickCls; setClass(selCls === cid ? null : cid); return; }
+  const c = e.target.closest(".card[data-l]"); if (c) { mode = "sel"; select(+c.dataset.l, null, true); }
+});
+$("mode-sel").onclick = () => { mode = "sel"; renderValues(); };
+$("mode-all").onclick = () => { mode = "all"; renderValues(); };
+$("collapse-all").onclick = () => { expanded.clear(); sel.unit = null; renderAllPanes(); };
+$("thumb-size").addEventListener("input", e => { thumbSize = +e.target.value; $("thumb-val").textContent = thumbSize + "px"; renderDiagram(); });
+addEventListener("keydown", e => {
+  if (e.target.closest("input,textarea,button,select")) return;
+  const i = sel.layer;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const d = e.key === "ArrowDown" ? 1 : -1;
+    if (i >= 0 && expanded.has(i)) {
+      const n = OPS[i].units.length, u = sel.unit === null ? (d > 0 ? 0 : -1) : sel.unit + d;
+      if (u >= 0 && u < n) { select(i, u, true); return; }
+      if (sel.unit !== null && u < 0) { select(i, null, true); return; }
+    }
+    select(Math.max(-1, Math.min(N - 1, i + d)), null, true);
+  }
+  if (e.key === "Enter") toggle(i);
+});
+
+bindDivider($("divider"), "pane-left", "pane-right");
+bindDivider($("h-divider"), "pane-code", "pane-values");
+$("spec-pill").textContent = `24 層 (L0–L23) · ${fmt(D.total_params)} params · クリックで選択 / ダブルクリックで展開`;
+clsPicker.populate();
+badge();
+renderAllPanes();

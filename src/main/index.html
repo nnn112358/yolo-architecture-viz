@@ -1,0 +1,77 @@
+<div class="bh" id="app">
+  <div class="split" id="split">
+    <div class="part" id="pane-left" style="flex: .52 1 0">
+      <div class="diag-top">
+        <span class="title-pill">YOLO11n 計算モデル</span>
+        <span class="spec-pill" id="spec-pill"></span>
+        <label class="thumb-ctl" title="左図の中間層画像の大きさを変更">
+          <span>画像</span>
+          <input type="range" id="thumb-size" min="24" max="150" step="2" value="30" aria-label="中間層の画像サイズ">
+          <span class="val" id="thumb-val">30px</span>
+        </label>
+        <button type="button" class="pill-btn" id="layer-vis-btn" aria-expanded="false" title="左図で画像を表示する中間層を選ぶ">画像表示 23/23</button>
+        <button type="button" class="cls-pill" id="diag-cls" hidden title="クリックで全クラス表示に戻す"></button>
+        <button type="button" class="collapse-pill" id="collapse-all" hidden>すべて折りたたむ</button>
+      </div>
+      <div class="layer-drawer" id="layer-drawer" hidden>
+        <div class="layer-drawer-bar">
+          <span class="lbl">左図の中間画像:</span>
+          <button type="button" class="mini" data-lpreset="all">すべて表示</button>
+          <button type="button" class="mini" data-lpreset="none">すべて非表示</button>
+          <button type="button" class="mini" data-lpreset="key">主要層のみ (P1〜P5)</button>
+          <button type="button" class="mini" data-lpreset="det">Detect 入力のみ</button>
+          <button type="button" class="mini" data-lpreset="backbone">Backbone のみ</button>
+          <button type="button" class="pill-btn" id="layer-drawer-close" style="margin-left:auto" aria-label="閉じる">✕</button>
+        </div>
+        <div class="layer-groups" id="layer-groups"></div>
+      </div>
+      <div class="canvas" id="canvas" tabindex="0"></div>
+    </div>
+    <div class="divider" id="divider" role="separator" aria-orientation="vertical" tabindex="0"></div>
+    <div class="part" id="pane-right" style="flex: .48 1 0">
+      <div class="split column" id="right-split">
+        <div class="part" id="pane-code" style="flex: .44 1 0"><div class="code" id="code"><pre id="code-pre"></pre></div></div>
+        <div class="divider" id="h-divider" role="separator" aria-orientation="horizontal" tabindex="0"></div>
+        <div class="part" id="pane-values" style="flex: .56 1 0">
+          <div class="values">
+            <div class="val-bar">
+              <span id="imgbar">
+                <span class="lbl">入力:</span>
+                <button type="button" class="pill-btn upload" id="upload">画像を読み込む</button>
+                <input type="file" id="file" accept="image/*" hidden>
+                <button type="button" class="pill-btn" id="sample" hidden>サンプルに戻す</button>
+              </span>
+              <span class="cls-bar" id="cls-bar">
+                <span class="lbl">クラス (80ch):</span>
+                <select class="cls-sel" id="cls-sel" aria-label="可視化するクラス"></select>
+                <button type="button" class="pill-btn" id="cls-picker-btn" aria-expanded="false">80ch 一覧</button>
+                <button type="button" class="pill-btn cls-clear" id="cls-clear" hidden>× 全クラス</button>
+              </span>
+              <span class="status" id="status" role="status"></span>
+              <span class="seg" role="tablist">
+                <button type="button" id="mode-sel" class="active" role="tab">選択した層</button>
+                <button type="button" id="mode-all" role="tab">全層一覧</button>
+              </span>
+              <span class="det-badge" id="det-badge"></span>
+            </div>
+            <div class="cls-drawer" id="cls-drawer" hidden>
+              <div class="cls-drawer-bar">
+                <span class="lbl">クラス（80ch）を選択:</span>
+                <input type="search" class="cls-search" id="cls-search" placeholder="クラス名・ch 番号で検索 (例: bus, dog, 0)" aria-label="クラスを検索">
+                <span class="seg" role="group" aria-label="並び順">
+                  <button type="button" id="cls-sort-score" class="active">確信度順</button>
+                  <button type="button" id="cls-sort-id">ch 0–79 順</button>
+                </span>
+                <button type="button" class="pill-btn" id="cls-drawer-all">全クラス</button>
+                <button type="button" class="pill-btn" id="cls-drawer-close" aria-label="閉じる">✕</button>
+              </div>
+              <div class="cls-grid" id="cls-grid"></div>
+            </div>
+            <div class="val-body" id="val-body"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="calc-strip" id="calc-strip"></div>
+</div>

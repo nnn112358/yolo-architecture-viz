@@ -2,10 +2,10 @@
 
 YOLO11n（ultralytics）の計算を、層の図・PyTorch のコード・実際の値の 3 つの画面で対応付けて見るページです。
 
-- **左: 層の図**　L0〜L23 の 24 層を Backbone / FPN / PAN / Head の 4 列に並べる。点線は列をまたぐ合流（x4・x6・x10・x13 と Detect への入力）。各層の小さな画像はその層の出力（全チャンネルの |値| 平均）
+- **左: 層の図**　L0〜L23 の 24 層を Backbone / FPN / PAN / Head の 4 列に並べる。点線は列をまたぐ合流（x4・x6・x10・x13 と Detect への入力）。各層の小さな画像はその層の出力（全クラス時は全チャンネルの |値| 平均、クラス選択時はそのクラスへの寄与）
 - **右上: PyTorch のコード**　`x2 = self.model[2](x1)` のように順伝播を層ごとに書き下したもの。各行に層の仕様と出力の形
-- **右下: 値**　選んだ層の出力の特徴マップ（上位 8 チャンネル）、C2PSA の注意の重み、Detect の確信度マップ・DFL の分布・NMS 前後の箱
-- 層をダブルクリック（またはコードの行末の ⊞）すると、その層が実際に呼ばれる PyTorch の演算に展開される。例: `t1_0, t1_1 = t0.chunk(2, 1)`、`t2 = F.silu(F.batch_norm(F.conv2d(t1_1, m.0.cv1.conv.weight, padding=1), m.0.cv1.bn))`。演算を選ぶと、モジュールのパス・`nn.Conv2d(...)` の定義・入出力の形・ultralytics のソース行が出る
+- **右下: 値**　選んだ層の出力の特徴マップ（上位 8 チャンネル）、C2PSA の注意の重み、Detect の確信度マップ・DFL の分布・NMS 前後の箱。**クラス（80ch）選択**（プルダウンまたは検索・並び替え付きの「80ch 一覧」パネル）で全 80 クラス（ch 0〜79）から任意のクラスを選ぶと、中間層（HiResCAM と寄与上位チャンネル）・C2PSA 自己注意・Detect（解像度別確信度・NMS・DFL・展開後の 80ch 演算）・全層一覧が連動して切り替わる
+- 層をダブルクリック（またはコードの行末の ⊞）すると、その層が実際に呼ばれる PyTorch の演算に展開される。演算を選ぶと、モジュールのパス・`nn.Conv2d(...)` の定義・入出力の形・ultralytics のソース行が出る
 - 図・コード・値のどこで選んでも、ほかの 2 つが連動する。↑↓ キーで層（展開中は演算）を移動、Enter で展開
 
 公開ページ: https://nnn112358.github.io/yolo11-viz/
@@ -28,20 +28,38 @@ uv run python -m http.server
 ```sh
 uv venv
 uv pip install ultralytics
-uv run python tools/extract.py tools/data.json   # モデルを動かして中間データを書き出す（yolo11n.pt は自動ダウンロード）
-uv run python tools/trace_ops.py tools/ops.json tools/units.json   # PyTorch 演算の対応表と、演算ごとの実際の出力
-uv run python tools/build.py                     # tools/template.html にデータを埋め込んで yolo11_viz.html を出力
+uv run python scripts/extract.py        # 中間データとクラス別寄与を data/data.json に書き出す（yolo11n.pt は自動ダウンロード）
+uv run python scripts/extract_detect.py # Detect Head の各中間層データを data/detect_data.json に書き出す
+uv run python scripts/trace_ops.py      # PyTorch 演算の対応表と各演算の出力を data/ops.json・data/units.json に保存
+uv run python scripts/build.py          # src/ と data/ を結合して yolo11_viz.html・detect_head_viz.html を出力
 uv pip install onnx
-uv run python tools/export_onnx.py yolo11n_viz.onnx  # ブラウザ推論用モデル（中間層・注意行列も出力）
+uv run python scripts/export_onnx.py    # ブラウザ推論用モデル yolo11n_viz.onnx を書き出す
 ```
 
-| ファイル | 役割 |
-| --- | --- |
-| `tools/extract.py` | YOLO11n を実行し、各層の特徴マップ・注意マップ・検出ヘッドの出力・DFL・NMS 前後の箱を `data.json` に保存 |
-| `tools/template.html` | ページ本体（SVG の図・コード・値の 3 画面） |
-| `tools/build.py` | テンプレートにデータを埋め込む |
-| `tools/export_onnx.py` | 全中間層・検出ヘッドの生出力・C2PSA の注意行列を出力する ONNX を書き出す |
-| `tools/trace_ops.py` | 順伝播で呼ばれる PyTorch 演算を記録し、モジュール・ソース行・データの流れと、実際の引数で書いた 1 行のコードを `ops.json` に、バスの写真での各演算の出力（特徴マップ・値の分布）を `units.json` に保存 |
-| `tools/dump_shapes.py` | 各層の出力形状とパラメータ数を表示する |
+## ファイル構成
+
+```
+.
+├── index.html               # 公開ページの入口（yolo11_viz.html へリダイレクト）
+├── yolo11_viz.html          # 完成 HTML（モデル全体 L0–L23・ブラウザ推論あり）
+├── detect_head_viz.html     # 完成 HTML（Detect Head 各中間層専用ページ）
+├── yolo11n_viz.onnx         # ブラウザ推論用 ONNX（全中間層・注意行列・生出力付き）
+├── src/                     # フロントエンドのソース（build.py がインライン結合）
+│   ├── shared/              # 両ページ共通のスタイル・描画・80ch クラス選択（base.css / common.js）
+│   ├── main/                # モデル全体ページ（index.html / style.css / app.js / infer.js）
+│   └── detect/              # Detect Head 専用ページ（index.html / style.css / app.js）
+├── scripts/                 # データ抽出・ビルド用 Python スクリプト
+│   ├── common.py            # モデル読み込み・画像エンコード・NMS デコード等の共通処理
+│   ├── extract.py           # 各層の特徴マップ・HiResCAM・注意・検出ヘッド出力を data/data.json に保存
+│   ├── extract_detect.py    # Detect Head の全中間層（cv2 / cv3 / DFL / Sigmoid）を data/detect_data.json に保存
+│   ├── trace_ops.py         # PyTorch 演算トレースと途中出力を data/ops.json・data/units.json に保存
+│   ├── export_onnx.py       # ブラウザ推論用 ONNX を書き出す
+│   └── build.py             # src/ と data/ を結合して HTML を生成
+└── data/                    # 事前計算済みデータ（test.jpg）
+    ├── data.json
+    ├── detect_data.json
+    ├── ops.json
+    └── units.json
+```
 
 モデルと画像は [Ultralytics](https://github.com/ultralytics/ultralytics)（AGPL-3.0）のものです。

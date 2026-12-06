@@ -1,0 +1,73 @@
+/* モデル全体ページ（yolo11_viz.html）固有のスタイル */
+.spec-pill { flex: 0 1 auto; min-width: 0; font: 600 10.5px var(--mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.collapse-pill { margin-left: auto; font: 600 10.5px var(--sans); color: var(--bg); background: var(--fg); border: 0; border-radius: 999px; padding: 2px 9px; height: 22px; cursor: pointer; white-space: nowrap; }
+.upload { color: var(--ff); background: var(--ff-soft); border-color: color-mix(in srgb, var(--ff) 45%, transparent); font-weight: 600; }
+.status { font: 10.5px var(--mono); color: var(--muted); max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status.err { color: var(--router); white-space: normal; }
+
+/* 左図: 中間画像表示トグルパネル */
+.layer-drawer { flex: none; border-bottom: 1px solid var(--line); background: var(--pane-head); padding: 7px 10px 8px; display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow: auto; }
+.layer-drawer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.layer-groups { display: flex; flex-direction: column; gap: 5px; }
+.lg-row { display: flex; align-items: flex-start; gap: 6px; }
+.lg-head { flex: none; width: 76px; font: 700 10px var(--mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 3px 5px; cursor: pointer; text-align: left; }
+.lg-head:hover { border-color: var(--rule); color: var(--fg); }
+.lg-head.off { opacity: .48; text-decoration: line-through; }
+.lg-chips { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; }
+.lv-chip { display: inline-flex; align-items: center; gap: 3px; font: 500 10.5px var(--sans); padding: 2px 6px; border-radius: 5px; border: 1px solid color-mix(in srgb, var(--fam) 55%, var(--line)); background: var(--fam-soft); color: var(--fg); cursor: pointer; }
+.lv-chip b { font: 700 9.5px var(--mono); color: var(--fam); }
+.lv-chip:hover { filter: brightness(.95); }
+.lv-chip.off { background: var(--surface); border-color: var(--line); color: var(--muted); opacity: .55; text-decoration: line-through; }
+.lv-chip.off b { color: var(--muted); }
+
+/* 左図: 展開サブグラフ・スキップ線・ノードボタン */
+.dg .edge.skip { stroke: var(--fg); stroke-width: 1.2px; stroke-dasharray: 4 2.5; }
+.dg .edge.sub { stroke-width: 1.1px; }
+.dg .arrow-skip { fill: var(--fg); }
+.dg .tag { font: 600 9px var(--mono); fill: var(--muted); }
+.dg .node.unit .face { fill: var(--surface); stroke-width: 1.4px; }
+.dg .node.io .face { fill: var(--surface); stroke: var(--rule); stroke-dasharray: 3 2; }
+.dg .node.last .face { stroke-width: 2.2px; }
+.dg .lidx { font: 700 9px var(--mono); fill: var(--fam); }
+.dg .exp { font: 700 11px var(--mono); fill: var(--fam); opacity: .7; }
+.dg .exp:hover { opacity: 1; }
+.dg .hide-btn { font: 700 10px var(--mono); fill: var(--muted); opacity: 0; cursor: pointer; }
+.dg .node:hover .hide-btn, .dg .node.no-img .hide-btn { opacity: .65; }
+.dg .node .hide-btn:hover { opacity: 1; fill: var(--fg); }
+.dg .ulabel { font: 600 10px var(--mono); fill: var(--fg); }
+.dg .ushape { font: 8.5px var(--mono); fill: var(--muted); }
+.dg .io-t { font: italic 12px var(--sans); fill: var(--fg); }
+.dg .outer { fill: color-mix(in srgb, var(--pane-head) 60%, transparent); stroke: var(--fam); stroke-width: 1.3px; stroke-dasharray: 5 3; }
+.dg .outer-head { font: 700 9.5px var(--mono); fill: var(--fam); }
+.dg .outer-close { font: 700 10px var(--sans); fill: var(--muted); cursor: pointer; }
+.dg .outer-close:hover { fill: var(--router); }
+
+/* 右上: PyTorch コードペイン */
+.code { flex: 1; min-height: 0; overflow: auto; background: var(--surface); }
+.code pre { margin: 0; padding: 6px 0; font: 11.5px/1.55 var(--mono); min-width: max-content; }
+.code pre > div { white-space: pre; padding-right: 16px; border-left: 3px solid transparent; display: flex; cursor: pointer; }
+.code .no { width: 3.6em; padding-right: 10px; text-align: right; color: var(--muted); user-select: none; background: var(--surface); flex: none; position: sticky; left: 0; }
+.code pre > div.plain { cursor: default; }
+.code pre > div.sub { background: color-mix(in srgb, var(--pane-head) 72%, var(--surface)); border-left-color: var(--line); }
+.code pre > div.sub .no { background: color-mix(in srgb, var(--pane-head) 72%, var(--surface)); font-size: 10px; }
+.code pre > div.head { background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface)); border-left-color: var(--accent-ink); font-weight: 600; }
+.code pre > div.head .no { background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface)); }
+.code pre > div:not(.plain):hover { background: var(--hot); }
+.code pre > div:not(.plain):hover .no { background: var(--hot); }
+.code pre > div.sel { background: var(--accent-soft); border-left-color: var(--accent); }
+.code pre > div.sel .no { background: var(--accent-soft); }
+.code .c { color: var(--muted); font-style: italic; }
+.code .k { color: var(--accent-ink); }
+.code .f { color: var(--ff); font-weight: 600; }
+.code .v { font-weight: 600; }
+.code .tg { color: var(--accent-ink); font-weight: 700; padding: 0 4px; border-radius: 3px; }
+.code .tg:hover { background: var(--accent); color: #111; }
+
+/* 値ペイン固有（演算テーブル・中身ストリップ・全層グリッド） */
+.strip { font: 10.5px/1.6 var(--mono); padding: 5px 8px; border-radius: 6px; background: var(--pane-head); border: 1px dashed var(--rule); overflow-x: auto; white-space: nowrap; }
+.ops { border-collapse: collapse; font: 10.5px/1.5 var(--mono); width: 100%; }
+.ops td { border-top: 1px solid var(--line); padding: 4px 6px; vertical-align: top; }
+.ops .fn { font-weight: 700; color: var(--ff); white-space: nowrap; }
+.ops .src { color: var(--muted); }
+.ops .src b { color: var(--fg); font-weight: 600; }
+.all { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 7px; }
