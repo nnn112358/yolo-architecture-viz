@@ -68,6 +68,60 @@ function drawBoxes(g, boxes, namesMap, s = 1, lw = 3, label = true) {
     }
   }
 }
+const maskCache = new Map();
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+async function tintedMask(src, hex) {
+  const key = src + "|" + hex;
+  if (!maskCache.has(key)) {
+    maskCache.set(key, loadImg(src).then(im => {
+      const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
+      const g = c.getContext("2d"); g.drawImage(im, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height), [r, gr, bl] = hexToRgb(hex);
+      for (let p = 0; p < d.data.length; p += 4) {
+        const a = d.data[p];
+        d.data[p] = r; d.data[p + 1] = gr; d.data[p + 2] = bl; d.data[p + 3] = a;
+      }
+      g.putImageData(d, 0, 0); return c;
+    }));
+  }
+  return maskCache.get(key);
+}
+async function drawSegMasks(g, boxes, namesMap, size = 640, alpha = 0.45) {
+  const list = boxes.filter(b => b.mask);
+  if (!list.length) return;
+  const canvases = await Promise.all(list.map(b => tintedMask(b.mask, CLS_COLOR(b.name || namesMap[b.cls]))));
+  g.save();
+  g.globalAlpha = alpha;
+  for (const c of canvases) g.drawImage(c, 0, 0, size, size);
+  g.restore();
+}
+const LIMB_COL = i => i < 4 ? "#38bdf8" : i < 9 ? "#f59e0b" : i < 12 ? "#22c55e" : "#ec4899";
+function drawPoseSkeletons(g, boxes, poseMeta, s = 1, confThres = 0.25) {
+  if (!poseMeta) return;
+  const sk = poseMeta.skeleton || [];
+  g.save();
+  g.lineCap = "round";
+  for (const b of boxes) {
+    if (!b.kpts) continue;
+    const lw = Math.max(1.5, 3 * s), rad = Math.max(2, 4 * s);
+    sk.forEach(([a, c], li) => {
+      const pa = b.kpts[a], pc = b.kpts[c];
+      if (!pa || !pc || pa[2] < confThres || pc[2] < confThres) return;
+      g.strokeStyle = LIMB_COL(li); g.lineWidth = lw;
+      g.beginPath(); g.moveTo(pa[0] * s, pa[1] * s); g.lineTo(pc[0] * s, pc[1] * s); g.stroke();
+    });
+    b.kpts.forEach(([x, y, cf], ki) => {
+      if (cf < confThres) return;
+      g.fillStyle = ki < 5 ? "#38bdf8" : ki < 11 ? "#f59e0b" : "#ec4899";
+      g.beginPath(); g.arc(x * s, y * s, rad, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "#fff"; g.lineWidth = Math.max(0.8, 1.2 * s); g.stroke();
+    });
+  }
+  g.restore();
+}
 function drawDflAnchorBox(g, f, s = 1, lw = 3, label = true) {
   const st = f.stride, cx = (f.gx + 0.5) * st, cy = (f.gy + 0.5) * st;
   const [l, t, r, b] = f.expect.map(e => e * st);
@@ -127,29 +181,30 @@ function histSVG(v, title = "値の分布（橙の線 = 0）", W = 172) {
   return `<div class="t">${title}</div><svg width="${W}" height="${H + 30}">${s}</svg>`;
 }
 function renderClassQuickBar(D, selCls) {
+  const nc = Object.keys(D.names).length;
   if (selCls !== null) {
     const nm = D.names[selCls];
     return `<div class="cls-quick"><span class="lbl">表示クラス:</span>`
       + `<span class="mini active">ch${selCls} ${esc(nm)}</span>`
       + `<button type="button" class="mini" data-set-cls="">全クラスに戻す</button>`
-      + `<button type="button" class="act-btn" data-open-picker="1">80ch から変更 ▾</button></div>`;
+      + (nc > 1 ? `<button type="button" class="act-btn" data-open-picker="1">${nc}ch から変更 ▾</button>` : "") + `</div>`;
   }
   const det = [...new Set(D.boxes.map(b => b.cls))];
-  let s = `<div class="cls-quick"><span class="lbl">クラス（80ch）:</span>`;
+  let s = `<div class="cls-quick"><span class="lbl">クラス（${nc}ch）:</span>`;
   s += `<button type="button" class="mini active" data-set-cls="">全クラス</button>`;
   for (const cid of det.slice(0, 5)) s += `<button type="button" class="mini" data-set-cls="${cid}">ch${cid} ${esc(D.names[cid])}</button>`;
-  s += `<button type="button" class="act-btn" data-open-picker="1">80ch から選ぶ ▾</button></div>`;
-  return s;
+  if (nc > 1) s += `<button type="button" class="act-btn" data-open-picker="1">${nc}ch から選ぶ ▾</button>`;
+  return s + `</div>`;
 }
 
-// 80ch クラス選択 UI（ドロップダウン + 検索・ソート付きグリッドドロワー + 左図バッジ）を共通管理
+// クラス選択 UI（ドロップダウン + 検索・ソート付きグリッドドロワー + 左図バッジ）を共通管理
 function createClassPicker({ getData, getSelected, getClassInfo, onSelect }) {
   let sort = "score", query = "", open = false;
   function renderGrid() {
-    const D = getData(), selCls = getSelected();
+    const D = getData(), selCls = getSelected(), nc = Object.keys(D.names).length;
     $("cls-sort-score").classList.toggle("active", sort === "score");
     $("cls-sort-id").classList.toggle("active", sort === "id");
-    const base = sort === "id" ? [...Array(80).keys()] : (D.classOrder || [...Array(80).keys()]);
+    const base = sort === "id" ? [...Array(nc).keys()] : (D.classOrder || [...Array(nc).keys()]);
     const list = query ? base.filter(cid => {
       const nm = String(D.names[cid] || "").toLowerCase();
       return nm.includes(query) || String(cid) === query || (`ch${cid}`).includes(query) || (`ch ${cid}`).includes(query);
@@ -180,11 +235,14 @@ function createClassPicker({ getData, getSelected, getClassInfo, onSelect }) {
     if (open) renderGrid();
   }
   function populate() {
-    const D = getData(), el = $("cls-sel"), order = D.classOrder || [];
+    const D = getData(), el = $("cls-sel"), order = D.classOrder || [], nc = Object.keys(D.names).length;
     if (!order.length) { $("cls-bar").hidden = true; return; }
     $("cls-bar").hidden = false;
+    const lbl = $("cls-bar").querySelector(".lbl");
+    if (lbl) lbl.textContent = `クラス (${nc}ch):`;
+    $("cls-picker-btn").hidden = nc <= 1;
     const det = order.filter(c => getClassInfo(c).count > 0), other = order.filter(c => getClassInfo(c).count === 0);
-    let html = `<option value="">全クラス (80ch)</option>`;
+    let html = `<option value="">全クラス (${nc}ch)</option>`;
     if (det.length) {
       html += `<optgroup label="検出されたクラス（≥ 0.25）">`;
       for (const c of det) { const m = getClassInfo(c); html += `<option value="${c}">ch${c}: ${esc(m.name)}（${m.count}個 · ${fmtScore(m.maxscore)}）</option>`; }

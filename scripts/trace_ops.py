@@ -110,7 +110,7 @@ class Rec(TorchFunctionMode):
                         args=[enc(a) for a in args], kw={k: enc(v) for k, v in kwargs.items()},
                         ins=[s for s in (shp(a) for a in args) if s is not None], out=o,
                         repr=repr(mod) if leaf else None,
-                        params=sum(p.numel() for p in mod.parameters(recurse=False)) if leaf and n in ("torch.conv2d", "F.batch_norm") else 0,
+                        params=sum(p.numel() for p in mod.parameters(recurse=False)) if leaf and n in ("torch.conv2d", "torch.conv_transpose2d", "F.batch_norm") else 0,
                         code=dict(file=fr[0][0], line=fr[0][1], text=fr[0][2]) if fr else None,
                         site=dict(file=fr[1][0], line=fr[1][1], text=fr[1][2]) if len(fr) > 1 else None))
         return out
@@ -236,6 +236,10 @@ def spec(i, m):
     if t == "Concat": return f"Concat(dim={m.d})"
     if t in ("Detect", "v10Detect"):
         return f"{t}(nc={m.nc}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}), reg_max={m.reg_max})"
+    if t == "Segment":
+        return f"Segment(nc={m.nc}, nm={m.nm}, npr={m.npr}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"
+    if t == "Pose":
+        return f"Pose(nc={m.nc}, kpt_shape={tuple(m.kpt_shape)}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"
     return t
 
 # ---------- 各ユニットの実際の出力を小さな画像にする ----------

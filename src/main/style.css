@@ -76,3 +76,13 @@
 .ops .src { color: var(--muted); }
 .ops .src b { color: var(--fg); font-weight: 600; }
 .all { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 7px; }
+.proto-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); gap: 5px; }
+.proto-grid .tbox { padding: 3px; }
+.proto-grid .tbox .t { font-size: 9px; margin-bottom: 2px; }
+.kpt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 4px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--pane-head); }
+.kpt-row { display: flex; align-items: center; gap: 5px; font: 10px var(--mono); }
+.kpt-row .kn { min-width: 3.6em; color: var(--fg); font-family: var(--sans); font-weight: 600; }
+.kpt-row .kb { flex: 1; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.kpt-row .kb i { display: block; height: 100%; border-radius: 3px; }
+.kpt-row .kv { min-width: 2.6em; text-align: right; color: var(--muted); }
+.kpt-row.low { opacity: .45; }

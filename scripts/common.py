@@ -31,15 +31,31 @@ _ROLES23 = {
 
 MODELS = {
     "yolo11": dict(
-        id="yolo11", title="YOLO11n", weights="yolo11n.pt", out_html="yolo11_viz.html", data_dir="data",
+        id="yolo11", title="YOLO11n", task="detect", weights="yolo11n.pt", out_html="yolo11_viz.html", data_dir="data",
         can_infer=True, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
         names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
                "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
                "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
                "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Detect"],
     ),
+    "yolo11_seg": dict(
+        id="yolo11_seg", title="YOLO11n-seg", task="seg", weights="yolo11n-seg.pt", out_html="yolo11_seg_viz.html", data_dir="data/yolo11_seg",
+        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
+        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
+               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
+               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
+               "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Segment Head"],
+    ),
+    "yolo11_pose": dict(
+        id="yolo11_pose", title="YOLO11n-pose", task="pose", weights="yolo11n-pose.pt", out_html="yolo11_pose_viz.html", data_dir="data/yolo11_pose",
+        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
+        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
+               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
+               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
+               "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Pose Head"],
+    ),
     "yolo26": dict(
-        id="yolo26", title="YOLO26n", weights="yolo26n.pt", out_html="yolo26_viz.html", data_dir="data/yolo26",
+        id="yolo26", title="YOLO26n", task="detect", weights="yolo26n.pt", out_html="yolo26_viz.html", data_dir="data/yolo26",
         can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
         names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
                "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
@@ -47,7 +63,7 @@ MODELS = {
                "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Detect (DFLなし)"],
     ),
     "yolov8": dict(
-        id="yolov8", title="YOLOv8n", weights="yolov8n.pt", out_html="yolov8_viz.html", data_dir="data/yolov8",
+        id="yolov8", title="YOLOv8n", task="detect", weights="yolov8n.pt", out_html="yolov8_viz.html", data_dir="data/yolov8",
         can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
         names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "Conv · P4/16", "C2f · P4",
                "Conv · P5/32", "C2f", "SPPF · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
@@ -55,7 +71,7 @@ MODELS = {
                "Conv s2", "Concat (+P5)", "C2f · 出力 P5", "Detect"],
     ),
     "yolov9": dict(
-        id="yolov9", title="YOLOv9t", weights="yolov9t.pt", out_html="yolov9_viz.html", data_dir="data/yolov9",
+        id="yolov9", title="YOLOv9t", task="detect", weights="yolov9t.pt", out_html="yolov9_viz.html", data_dir="data/yolov9",
         can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
         names=["Conv · P1/2", "Conv · P2/4", "ELAN1", "AConv · P3/8", "RepNCSPELAN4 · P3", "AConv · P4/16",
                "RepNCSPELAN4 · P4", "AConv · P5/32", "RepNCSPELAN4", "SPPELAN · P5", "Upsample ×2", "Concat (+P4)",
@@ -63,7 +79,7 @@ MODELS = {
                "RepNCSPELAN4 · P4", "AConv s2", "Concat (+P5)", "RepNCSPELAN4 · P5", "Detect"],
     ),
     "yolov10": dict(
-        id="yolov10", title="YOLOv10n", weights="yolov10n.pt", out_html="yolov10_viz.html", data_dir="data/yolov10",
+        id="yolov10", title="YOLOv10n", task="detect", weights="yolov10n.pt", out_html="yolov10_viz.html", data_dir="data/yolov10",
         can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
         names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "SCDown · P4/16", "C2f · P4",
                "SCDown · P5/32", "C2f", "SPPF", "PSA · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
@@ -130,11 +146,13 @@ def run_layers(model, x, retain_grad=False):
     return ys
 
 
-def decode_detections(pred, names, conf_thres=0.25, iou_thres=0.7):
-    """モデル出力 (1, 84, 8400) から候補・NMS 後の箱・クラス別最大確信度順を返す。"""
-    pred = pred[0] if isinstance(pred, (list, tuple)) else pred
+def decode_detections(pred, names, nc=None, conf_thres=0.25, iou_thres=0.7, keep_extra=False):
+    """モデル出力 (1, 4+nc+extra, 8400) から候補・NMS 後の箱・クラス別最大確信度順を返す。"""
+    while isinstance(pred, (list, tuple)):
+        pred = pred[0]
     raw = pred[0]
-    scores = raw[4:]
+    nc = int(nc) if nc is not None else len(names)
+    scores = raw[4:4 + nc]
     cmax, carg = scores.max(0)
     keep = (cmax > conf_thres).nonzero().flatten()
     cands = []
@@ -145,13 +163,18 @@ def decode_detections(pred, names, conf_thres=0.25, iou_thres=0.7):
             conf=round(float(cmax[a]), 3),
             cls=int(carg[a]),
         ))
-    dets = non_max_suppression(pred, conf_thres=conf_thres, iou_thres=iou_thres)[0]
-    boxes = [dict(
-        xyxy=[round(float(v), 1) for v in d[:4]],
-        conf=round(float(d[4]), 3),
-        cls=int(d[5]),
-        name=names[int(d[5])],
-    ) for d in dets]
+    dets = non_max_suppression(pred, conf_thres=conf_thres, iou_thres=iou_thres, nc=nc)[0]
+    boxes = []
+    for d in dets:
+        b = dict(
+            xyxy=[round(float(v), 1) for v in d[:4]],
+            conf=round(float(d[4]), 3),
+            cls=int(d[5]),
+            name=names[int(d[5])],
+        )
+        if keep_extra and len(d) > 6:
+            b["_extra"] = d[6:].tolist()
+        boxes.append(b)
     cls_max, _ = scores.max(1)
     det_cls = list(dict.fromkeys(b["cls"] for b in boxes))
     class_order = det_cls + [int(c) for c in torch.argsort(-cls_max).tolist() if int(c) not in det_cls]

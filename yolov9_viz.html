@@ -240,6 +240,16 @@ svg.dg { font-family: var(--sans); user-select: none; -webkit-user-select: none;
 .ops .src { color: var(--muted); }
 .ops .src b { color: var(--fg); font-weight: 600; }
 .all { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 7px; }
+.proto-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); gap: 5px; }
+.proto-grid .tbox { padding: 3px; }
+.proto-grid .tbox .t { font-size: 9px; margin-bottom: 2px; }
+.kpt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 4px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--pane-head); }
+.kpt-row { display: flex; align-items: center; gap: 5px; font: 10px var(--mono); }
+.kpt-row .kn { min-width: 3.6em; color: var(--fg); font-family: var(--sans); font-weight: 600; }
+.kpt-row .kb { flex: 1; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.kpt-row .kb i { display: block; height: 100%; border-radius: 3px; }
+.kpt-row .kv { min-width: 2.6em; text-align: right; color: var(--muted); }
+.kpt-row.low { opacity: .45; }
 </style>
 </head><body>
 <div class="bh" id="app">
@@ -392,6 +402,60 @@ function drawBoxes(g, boxes, namesMap, s = 1, lw = 3, label = true) {
     }
   }
 }
+const maskCache = new Map();
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+async function tintedMask(src, hex) {
+  const key = src + "|" + hex;
+  if (!maskCache.has(key)) {
+    maskCache.set(key, loadImg(src).then(im => {
+      const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
+      const g = c.getContext("2d"); g.drawImage(im, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height), [r, gr, bl] = hexToRgb(hex);
+      for (let p = 0; p < d.data.length; p += 4) {
+        const a = d.data[p];
+        d.data[p] = r; d.data[p + 1] = gr; d.data[p + 2] = bl; d.data[p + 3] = a;
+      }
+      g.putImageData(d, 0, 0); return c;
+    }));
+  }
+  return maskCache.get(key);
+}
+async function drawSegMasks(g, boxes, namesMap, size = 640, alpha = 0.45) {
+  const list = boxes.filter(b => b.mask);
+  if (!list.length) return;
+  const canvases = await Promise.all(list.map(b => tintedMask(b.mask, CLS_COLOR(b.name || namesMap[b.cls]))));
+  g.save();
+  g.globalAlpha = alpha;
+  for (const c of canvases) g.drawImage(c, 0, 0, size, size);
+  g.restore();
+}
+const LIMB_COL = i => i < 4 ? "#38bdf8" : i < 9 ? "#f59e0b" : i < 12 ? "#22c55e" : "#ec4899";
+function drawPoseSkeletons(g, boxes, poseMeta, s = 1, confThres = 0.25) {
+  if (!poseMeta) return;
+  const sk = poseMeta.skeleton || [];
+  g.save();
+  g.lineCap = "round";
+  for (const b of boxes) {
+    if (!b.kpts) continue;
+    const lw = Math.max(1.5, 3 * s), rad = Math.max(2, 4 * s);
+    sk.forEach(([a, c], li) => {
+      const pa = b.kpts[a], pc = b.kpts[c];
+      if (!pa || !pc || pa[2] < confThres || pc[2] < confThres) return;
+      g.strokeStyle = LIMB_COL(li); g.lineWidth = lw;
+      g.beginPath(); g.moveTo(pa[0] * s, pa[1] * s); g.lineTo(pc[0] * s, pc[1] * s); g.stroke();
+    });
+    b.kpts.forEach(([x, y, cf], ki) => {
+      if (cf < confThres) return;
+      g.fillStyle = ki < 5 ? "#38bdf8" : ki < 11 ? "#f59e0b" : "#ec4899";
+      g.beginPath(); g.arc(x * s, y * s, rad, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "#fff"; g.lineWidth = Math.max(0.8, 1.2 * s); g.stroke();
+    });
+  }
+  g.restore();
+}
 function drawDflAnchorBox(g, f, s = 1, lw = 3, label = true) {
   const st = f.stride, cx = (f.gx + 0.5) * st, cy = (f.gy + 0.5) * st;
   const [l, t, r, b] = f.expect.map(e => e * st);
@@ -451,29 +515,30 @@ function histSVG(v, title = "値の分布（橙の線 = 0）", W = 172) {
   return `<div class="t">${title}</div><svg width="${W}" height="${H + 30}">${s}</svg>`;
 }
 function renderClassQuickBar(D, selCls) {
+  const nc = Object.keys(D.names).length;
   if (selCls !== null) {
     const nm = D.names[selCls];
     return `<div class="cls-quick"><span class="lbl">表示クラス:</span>`
       + `<span class="mini active">ch${selCls} ${esc(nm)}</span>`
       + `<button type="button" class="mini" data-set-cls="">全クラスに戻す</button>`
-      + `<button type="button" class="act-btn" data-open-picker="1">80ch から変更 ▾</button></div>`;
+      + (nc > 1 ? `<button type="button" class="act-btn" data-open-picker="1">${nc}ch から変更 ▾</button>` : "") + `</div>`;
   }
   const det = [...new Set(D.boxes.map(b => b.cls))];
-  let s = `<div class="cls-quick"><span class="lbl">クラス（80ch）:</span>`;
+  let s = `<div class="cls-quick"><span class="lbl">クラス（${nc}ch）:</span>`;
   s += `<button type="button" class="mini active" data-set-cls="">全クラス</button>`;
   for (const cid of det.slice(0, 5)) s += `<button type="button" class="mini" data-set-cls="${cid}">ch${cid} ${esc(D.names[cid])}</button>`;
-  s += `<button type="button" class="act-btn" data-open-picker="1">80ch から選ぶ ▾</button></div>`;
-  return s;
+  if (nc > 1) s += `<button type="button" class="act-btn" data-open-picker="1">${nc}ch から選ぶ ▾</button>`;
+  return s + `</div>`;
 }
 
-// 80ch クラス選択 UI（ドロップダウン + 検索・ソート付きグリッドドロワー + 左図バッジ）を共通管理
+// クラス選択 UI（ドロップダウン + 検索・ソート付きグリッドドロワー + 左図バッジ）を共通管理
 function createClassPicker({ getData, getSelected, getClassInfo, onSelect }) {
   let sort = "score", query = "", open = false;
   function renderGrid() {
-    const D = getData(), selCls = getSelected();
+    const D = getData(), selCls = getSelected(), nc = Object.keys(D.names).length;
     $("cls-sort-score").classList.toggle("active", sort === "score");
     $("cls-sort-id").classList.toggle("active", sort === "id");
-    const base = sort === "id" ? [...Array(80).keys()] : (D.classOrder || [...Array(80).keys()]);
+    const base = sort === "id" ? [...Array(nc).keys()] : (D.classOrder || [...Array(nc).keys()]);
     const list = query ? base.filter(cid => {
       const nm = String(D.names[cid] || "").toLowerCase();
       return nm.includes(query) || String(cid) === query || (`ch${cid}`).includes(query) || (`ch ${cid}`).includes(query);
@@ -504,11 +569,14 @@ function createClassPicker({ getData, getSelected, getClassInfo, onSelect }) {
     if (open) renderGrid();
   }
   function populate() {
-    const D = getData(), el = $("cls-sel"), order = D.classOrder || [];
+    const D = getData(), el = $("cls-sel"), order = D.classOrder || [], nc = Object.keys(D.names).length;
     if (!order.length) { $("cls-bar").hidden = true; return; }
     $("cls-bar").hidden = false;
+    const lbl = $("cls-bar").querySelector(".lbl");
+    if (lbl) lbl.textContent = `クラス (${nc}ch):`;
+    $("cls-picker-btn").hidden = nc <= 1;
     const det = order.filter(c => getClassInfo(c).count > 0), other = order.filter(c => getClassInfo(c).count === 0);
-    let html = `<option value="">全クラス (80ch)</option>`;
+    let html = `<option value="">全クラス (${nc}ch)</option>`;
     if (det.length) {
       html += `<optgroup label="検出されたクラス（≥ 0.25）">`;
       for (const c of det) { const m = getClassInfo(c); html += `<option value="${c}">ch${c}: ${esc(m.name)}（${m.count}個 · ${fmtScore(m.maxscore)}）</option>`; }
@@ -563,6 +631,8 @@ const overlay = (canvas, heatSrc, alpha = 0.6, size = 640) => overlayImg(canvas,
 const META = SAMPLE.meta;
 const N = META.n;
 const HEAD = META.headIdx;
+const TASK = META.task || "detect";
+const NC = META.nc || Object.keys(SAMPLE.names).length;
 const spec = i => OPS[i].spec, typ = i => OPS[i].type;
 const inputsOf = i => { const f = OPS[i].f; return (Array.isArray(f) ? f : [f]).map(j => j === -1 ? i - 1 : j); };
 const usersOf = i => [...Array(N).keys()].filter(j => inputsOf(j).includes(i));
@@ -575,7 +645,7 @@ const FAM = {
   SPPF: "router", SPPELAN: "router",
   C2PSA: "attention", PSA: "attention",
   Upsample: "structure", Concat: "structure",
-  Detect: "output", v10Detect: "output",
+  Detect: "output", v10Detect: "output", Segment: "output", Pose: "output",
 };
 const famOf = i => i < 0 ? "structure" : (FAM[typ(i)] || "structure");
 const COL = i => META.colOf[i];
@@ -591,6 +661,8 @@ const MODEL_LINKS = [
   { id: "yolov9", label: "v9", file: "yolov9_viz.html", title: "YOLOv9t" },
   { id: "yolov10", label: "v10", file: "yolov10_viz.html", title: "YOLOv10n" },
   { id: "yolo11", label: "11", file: "yolo11_viz.html", title: "YOLO11n" },
+  { id: "yolo11_seg", label: "11-seg", file: "yolo11_seg_viz.html", title: "YOLO11n-seg" },
+  { id: "yolo11_pose", label: "11-pose", file: "yolo11_pose_viz.html", title: "YOLO11n-pose" },
   { id: "yolo26", label: "26", file: "yolo26_viz.html", title: "YOLO26n" },
 ];
 const NOTES = {};
@@ -600,11 +672,15 @@ for (let i = 0; i < HEAD; i++) {
 if (ATTN_LAYER !== null) {
   NOTES[ATTN_LAYER] = "注意の部分は <code>nn.MultiheadAttention</code> を使わず、<code>view</code>・<code>split</code>・<code>transpose</code>・<code>@</code>・<code>softmax</code> を直接呼んでいる。";
 }
-NOTES[HEAD] = REG_MAX === 1
-  ? `${META.title} の Detect は DFL（16 段階の分布予測）を廃止し、箱の 4 辺の距離を 4ch で直接予測する（<code>reg_max=1</code>）。推論時の後処理で <code>anchors</code> から xywh に変換し <code>strides</code> 倍する。`
-  : (typ(HEAD) === "v10Detect"
-    ? "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時の後処理。<code>v10Detect</code> は学習時の one2many 枝と NMS-free 用の one2one 枝の両方を内蔵している。"
-    : "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時だけ走る後処理。箱の 16 段階の分布を距離に直し、<code>anchors</code>（マスの中心）から xywh に変換して <code>strides</code> 倍する。");
+NOTES[HEAD] = TASK === "seg"
+  ? "<code>Segment</code> は通常の Detect（箱 + 80 クラス）に加え、P3 特徴から <code>Proto</code>（ConvTranspose2d 含む）で 32 枚のベースマスク <code>(1,32,160,160)</code> を生成し、各アンカーで 32 個の係数（<code>cv4</code>）を予測する。検出ごとに <code>sigmoid(Σ c_k · P_k)</code> を計算して箱で切り抜くとインスタンスマスクになる。"
+  : TASK === "pose"
+    ? "<code>Pose</code> は person（1 クラス）の箱予測に加え、<code>cv4</code> 枝で COCO 17 関節 × 3（x, y, 可視確信度）= 51ch を各アンカーで予測する。推論時はアンカー座標と stride を使って画像座標へデコードし、確信度には <code>sigmoid</code> を掛ける。"
+    : REG_MAX === 1
+      ? `${META.title} の Detect は DFL（16 段階の分布予測）を廃止し、箱の 4 辺の距離を 4ch で直接予測する（<code>reg_max=1</code>）。推論時の後処理で <code>anchors</code> から xywh に変換し <code>strides</code> 倍する。`
+      : (typ(HEAD) === "v10Detect"
+        ? "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時の後処理。<code>v10Detect</code> は学習時の one2many 枝と NMS-free 用の one2one 枝の両方を内蔵している。"
+        : "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時だけ走る後処理。箱の 16 段階の分布を距離に直し、<code>anchors</code>（マスの中心）から xywh に変換して <code>strides</code> 倍する。");
 function descOf(i) {
   if (i < 0) return `元の画像を長辺 640 に縮小し、余白を灰色（114）で埋めて 640×640 にする（letterbox）。画素値を 0〜1 にして RGB の 3 チャンネルに並べたものが <code>x</code>。`;
   const t = typ(i), [, C, H] = outShape(i);
@@ -624,6 +700,8 @@ function descOf(i) {
   if (t === "PSA") return `YOLOv10 の Partial Self-Attention。チャンネルを半分に分け、片方だけをマルチヘッド自己注意 + FFN に通して 20×20 = 400 マス全体の大域的な文脈を取り込み、もう片方と <code>cat</code> して戻す。`;
   if (t === "Upsample") return `最近傍補間（<code>F.interpolate</code>, nearest）で縦横を 2 倍（${H}×${H}）にする。学習するパラメータはない。`;
   if (t === "Concat") return `<code>torch.cat(dim=1)</code> でチャンネル方向に並べる（${inputsOf(i).map(j => `${vname(j)} ${outShape(j)[1]}ch`).join(" + ")} = ${C}ch）。深い層の「何があるか」と浅い層の「どこにあるか」を合わせる。`;
+  if (t === "Segment") return `3 つの解像度（80×80・40×40・20×20）で箱（64ch）・クラス（80ch）・マスク係数（32ch）を予測し（<code>(1, 116, 8400)</code>）、並行して P3 から 32 枚のベースマスク <code>(1, 32, 160, 160)</code> を生成する。NMS 後の各検出で係数とベースマスクを合成してインスタンスマスクを作る。`;
+  if (t === "Pose") return `3 つの解像度（80×80・40×40・20×20）で人物の箱（64ch）・クラス（1ch: person）・17 キーポイント（17×3 = 51ch）を予測する。全部で 8400 マス → <code>(1, 56, 8400)</code>。最後に NMS で重複を除いて人物ごとの骨格を得る。`;
   if (t === "Detect" || t === "v10Detect") {
     if (REG_MAX === 1) return `3 つの解像度（80×80・40×40・20×20）の各マスで、箱（4 辺の距離を直接予測 = 4ch, DFL なし）とクラス（80ch）を別々の枝で予測する。全部で 6400 + 1600 + 400 = 8400 マス → <code>(1, 84, 8400)</code>。`;
     return `3 つの解像度（80×80・40×40・20×20）の各マスで、箱（4 辺 × ${REG_MAX} 段階の分布 = ${4 * REG_MAX}ch）とクラス（80ch）を別々の枝で予測する。全部で 6400 + 1600 + 400 = 8400 マス → <code>(1, 84, 8400)</code>。最後に NMS（確信度 0.25 以上、IoU 0.7）で重なりを除く。`;
@@ -632,18 +710,19 @@ function descOf(i) {
 }
 
 /* ---------- ユニット表示名 ---------- */
-const UFAM = { conv: "conv", chunk: "structure", split: "structure", cat: "structure", view: "structure", reshape: "structure", transpose: "structure", unsqueeze: "structure",
-  interpolate: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", max_pool2d: "router", avg_pool2d: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
+const UFAM = { conv: "conv", conv_transpose2d: "conv", chunk: "structure", split: "structure", cat: "structure", view: "structure", reshape: "structure", transpose: "structure", unsqueeze: "structure",
+  clone: "structure", getitem: "structure", interpolate: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", max_pool2d: "router", avg_pool2d: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
 function unitLabel(u) {
   if (u.kind === "conv") {
     const [, k] = /^(\d+)×/.exec(u.cmt) || [];
     const name = u.ops.length === 3 ? "Conv" : u.ops.length === 2 ? "Conv+BN" : "Conv2d";
     return `${name} ${k}×${k}${u.cmt.includes("s2") ? " s2" : ""}${u.cmt.includes("depthwise") ? " dw" : ""}`;
   }
+  if (u.kind === "conv_transpose2d") return "ConvT 2×2 ↑2";
   if (u.kind === "max_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `max_pool ${m ? m[1] + "×" + m[2] : ""}`; }
   if (u.kind === "avg_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `avg_pool ${m ? m[1] + "×" + m[2] : ""}`; }
   if (u.kind === "chunk") return "chunk(2)";
-  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", matmul: "@ matmul", interpolate: "interpolate ×2" })[u.kind] || u.kind;
+  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", matmul: "@ matmul", interpolate: "interpolate ×2", getitem: "slice" })[u.kind] || u.kind;
 }
 const dimsShort = s => Array.isArray(s[0]) ? (s.every(t => t.join() === s[0].join()) ? `${s.length}× ${s[0].slice(1).join("×")}` : s.map(t => t.slice(1).join("×")).join(" | ")) : s.slice(1).join("×");
 
@@ -653,7 +732,7 @@ const hiddenImgs = new Set();
 const hasImg = i => i >= 0 && i < HEAD && !hiddenImgs.has(i);
 let sel = { layer: 0, unit: null };
 let mode = "sel", showHeat = false;
-let selCls = null, layerDrawerOpen = false, thumbSize = 30, lastOnnx = null;
+let selCls = null, selInst = 0, showAllProtos = false, layerDrawerOpen = false, thumbSize = 30, lastOnnx = null;
 
 const clsData = () => selCls === null ? null : (D.classes && D.classes[String(selCls)]) || null;
 const classInfoOf = cid => (D.classes && D.classes[String(cid)]) || (D.classMeta && D.classMeta[String(cid)]) || { id: cid, name: D.names[cid], maxscore: 0, count: 0 };
@@ -859,7 +938,8 @@ function nodeSVG(i) {
   } else {
     s += `<text class="label" x="${b.cx}" y="${b.y + 30}" text-anchor="middle">${esc(NAME[i])}</text>`;
     ["P3/8 · 80×80 · 小", "P4/16 · 40×40 · 中", "P5/32 · 20×20 · 大"].forEach((t, k) => { s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${t}</text>`; });
-    s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">→ (1,84,8400) → NMS</text>`;
+    const foot = TASK === "seg" ? "→ (1,116,8400) + 32 masks" : TASK === "pose" ? "→ (1,56,8400) · 17 kpts" : "→ (1,84,8400) → NMS";
+    s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">${foot}</text>`;
   }
   return s + "</g>";
 }
@@ -929,7 +1009,8 @@ function codeLines() {
       OPS[i].units.forEach((u, k) => add(pad(`            ${u.lhs} = ${u.rhs}`, 64) + `# ${u.cmt ? u.cmt + " " : ""}→ ${shapeTxt(u.out)}`, { layer: i, unit: k, sub: 1 }));
     }
   }
-  add(`        return x${HEAD}                          # (1,84,8400) → NMS（conf 0.25, IoU 0.7）で箱にする`, { layer: HEAD });
+  const retCmt = TASK === "seg" ? "(1,116,8400), (1,32,160,160) → NMS & マスク合成" : TASK === "pose" ? "(1,56,8400) → NMS & 17 キーポイント骨格" : "(1,84,8400) → NMS（conf 0.25, IoU 0.7）で箱にする";
+  add(`        return x${HEAD}                          # ${retCmt}`, { layer: HEAD });
   return L;
 }
 function renderCode(scroll = true) {
@@ -947,12 +1028,22 @@ function renderCode(scroll = true) {
 /* ================= 値（右下） ================= */
 const CLS_UNITS = {};
 OPS[HEAD].units.forEach((u, k) => {
-  if (u.kind === "sigmoid" && Array.isArray(u.out) && u.out[1] === 80) CLS_UNITS[k] = [0, 1, 2];
-  else if (u.kind === "conv" && u.ops.length === 1 && Array.isArray(u.out) && u.out[1] === 80) {
+  if (u.kind === "sigmoid" && Array.isArray(u.out) && u.out[1] === NC) CLS_UNITS[k] = [0, 1, 2];
+  else if (u.kind === "conv" && u.ops.length === 1 && Array.isArray(u.out) && u.out[1] === NC) {
     const li = [80, 40, 20].indexOf(u.out[2]);
     if (li >= 0) CLS_UNITS[k] = [li];
   }
 });
+function segCoeffSVG(box) {
+  const mc = box.mc || [], W = 310, H = 92, mx = Math.max(0.5, ...mc.map(Math.abs)), mid = 48, bw = W / mc.length;
+  let s = `<line x1="0" y1="${mid}" x2="${W}" y2="${mid}" stroke="var(--rule)" stroke-width="1"/>`;
+  mc.forEach((v, k) => {
+    const h = Math.abs(v) / mx * 36, y = v >= 0 ? mid - h : mid, col = v >= 0 ? "var(--ff)" : "var(--router)";
+    s += `<rect x="${(k * bw + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, bw - 2).toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${col}" opacity="0.85"><title>proto ${k}: ${v >= 0 ? "+" : ""}${v.toFixed(3)}</title></rect>`;
+  });
+  s += `<text x="0" y="10">正の係数 (青) / 負の係数 (橙) · 最大 |c|=${mx.toFixed(2)}</text><text x="0" y="${H - 2}">P0</text><text x="${W}" y="${H - 2}" text-anchor="end">P31</text>`;
+  return `<div class="t">マスク係数 32ch（${esc(box.name)} ${box.conf.toFixed(2)}）</div><svg width="${W}" height="${H}">${s}</svg>`;
+}
 function renderValues() {
   const body = $("val-body");
   $("mode-sel").classList.toggle("active", mode === "sel"); $("mode-all").classList.toggle("active", mode === "all");
@@ -1025,15 +1116,48 @@ function tensorsOf(i) {
   if (i === HEAD) {
     const lvs = activeLevels(), fCands = filteredCands(), fBoxes = filteredBoxes(), f = activeDfl();
     d += renderClassQuickBar(D, selCls);
-    d += `<div class="sec">${cd ? `クラス ch ${cd.id}「${esc(cd.name)}」の確信度（sigmoid 後）· 解像度ごと（3 スケール共通基準）` : "クラス（80ch）の最大確信度（sigmoid 後）· 解像度ごと"}</div><div class="tensors">`;
+    d += `<div class="sec">${cd ? `クラス ch ${cd.id}「${esc(cd.name)}」の確信度（sigmoid 後）· 解像度ごと（3 スケール共通基準）` : `クラス（${NC}ch）の最大確信度（sigmoid 後）· 解像度ごと`}</div><div class="tensors">`;
     lvs.forEach((v, k) => { d += `<div class="tbox"><div class="t">P${k + 3}/${v.stride} · ${v.H}×${v.W} · 最大 ${fmtScore(v.maxscore)}</div>${canv(`data-level="${k}"`, 150)}</div>`; });
     d += `</div><div class="sec">NMS${cd ? `（ch ${cd.id}: ${esc(cd.name)}）` : ""}: 確信度 0.25 以上の候補 ${fCands.length} 個 → 重なりを除いて ${fBoxes.length} 個</div><div class="tensors">`;
-    d += `<div class="tbox"><div class="t">候補 ${fCands.length} 個</div>${canv(`id="fig-cand"`, 180)}</div><div class="tbox"><div class="t">NMS 後 ${fBoxes.length} 個</div>${canv(`id="fig-final"`, 180)}</div>`;
+    d += `<div class="tbox"><div class="t">候補 ${fCands.length} 個</div>${canv(`id="fig-cand"`, 180)}</div><div class="tbox"><div class="t">NMS 後 ${fBoxes.length} 個${TASK === "seg" ? "（+ マスク）" : TASK === "pose" ? "（+ 骨格）" : ""}</div>${canv(`id="fig-final"`, 180)}</div>`;
     const listHtml = fBoxes.length
-      ? fBoxes.slice(0, 12).map(b => `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}" title="${selCls === b.cls ? "クリックで全クラスに戻す" : "クリックでこのクラスに絞る"}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
+      ? fBoxes.slice(0, 12).map((b, bi) => `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}" title="${selCls === b.cls ? "クリックで全クラスに戻す" : "クリックでこのクラスに絞る"}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
         + (fBoxes.length > 12 ? `<div class="formula">ほか ${fBoxes.length - 12} 個</div>` : "")
       : `<div class="formula">${cd ? `ch ${cd.id}「${esc(cd.name)}」は確信度 0.25 以上の検出なし（全 8400 マス中の最大確信度 ${fmtScore(cd.maxscore)}）。下の図は最大反応アンカーの予測。` : "確信度 0.25 以上の検出なし"}</div>`;
     d += `<div class="det-list" style="flex:1;min-width:190px">${listHtml}</div></div>`;
+    if (TASK === "seg" && D.seg) {
+      const idx = Math.min(selInst, Math.max(0, fBoxes.length - 1)), sb = fBoxes[idx];
+      d += `<div class="sec">Segment: 32 枚のベースマスク（ProtoNet 160×160）× 32ch マスク係数 → インスタンスマスク</div>`;
+      if (fBoxes.length > 1) {
+        d += `<div class="cls-quick"><span class="lbl">確認する物体:</span>` + fBoxes.slice(0, 8).map((b, bi) => `<button type="button" class="mini${bi === idx ? " active" : ""}" data-inst="${bi}">#${bi + 1} ${esc(b.name)} (${b.conf.toFixed(2)})</button>`).join("") + `</div>`;
+      }
+      if (sb && sb.mc) {
+        d += `<div class="tensors"><div class="tbox dfl">${segCoeffSVG(sb)}</div><div class="tbox"><div class="t">合成＋切り抜き結果 (#${idx + 1} ${esc(sb.name)})</div>${canv(`id="fig-seg-one" data-inst="${idx}"`, 160)}</div></div>`;
+        const ranked = sb.mc.map((v, k) => ({ k, v, a: Math.abs(v) })).sort((p, q) => q.a - p.a);
+        const list = showAllProtos ? D.seg.protos.map(p => ({ k: p.idx, v: sb.mc[p.idx] })) : ranked.slice(0, 8);
+        d += `<div class="cls-quick" style="margin-top:6px"><span class="lbl">${showAllProtos ? "全 32 枚のベースマスク（P0–P31）" : "寄与が大きいベースマスク上位 8 枚（|係数| 順）"}:</span><button type="button" class="mini" data-toggle-protos="1">${showAllProtos ? "上位 8 枚に戻す" : "全 32 枚を見る"}</button></div>`;
+        d += `<div class="proto-grid">` + list.map(p => `<div class="tbox"><div class="t">P${p.k} (${p.v >= 0 ? "+" : ""}${p.v.toFixed(2)})</div>${canv(`data-proto="${p.k}"`, 58)}</div>`).join("") + `</div>`;
+      } else {
+        d += `<div class="proto-grid">` + D.seg.protos.slice(0, 8).map(p => `<div class="tbox"><div class="t">P${p.idx}</div>${canv(`data-proto="${p.idx}"`, 58)}</div>`).join("") + `</div>`;
+      }
+    }
+    if (TASK === "pose" && D.pose && fBoxes.length) {
+      const idx = Math.min(selInst, fBoxes.length - 1), pb = fBoxes[idx], kNames = D.pose.kptNames;
+      d += `<div class="sec">Pose: COCO 17 キーポイント骨格（検出 ${fBoxes.length} 人）</div>`;
+      if (fBoxes.length > 1) {
+        d += `<div class="cls-quick"><span class="lbl">確認する人物:</span>` + fBoxes.map((b, bi) => {
+          const vis = (b.kpts || []).filter(k => k[2] >= 0.25).length;
+          return `<button type="button" class="mini${bi === idx ? " active" : ""}" data-inst="${bi}">Person #${bi + 1} (${b.conf.toFixed(2)} · ${vis}/17点)</button>`;
+        }).join("") + `</div>`;
+      }
+      if (pb && pb.kpts) {
+        d += `<div class="tensors"><div class="tbox"><div class="t">Person #${idx + 1} の骨格</div>${canv(`id="fig-pose-one" data-inst="${idx}"`, 168)}</div>`;
+        d += `<div class="kpt-grid" style="flex:1;min-width:240px">` + pb.kpts.map((kp, ki) => {
+          const pct = Math.round(kp[2] * 100), col = ki < 5 ? "#38bdf8" : ki < 11 ? "#f59e0b" : "#ec4899";
+          return `<div class="kpt-row${kp[2] < 0.25 ? " low" : ""}" title="${kNames[ki]}: (${kp[0]}, ${kp[1]}) conf=${kp[2].toFixed(3)}"><span class="kn">${ki}:${kNames[ki]}</span><span class="kb"><i style="width:${pct}%;background:${col}"></i></span><span class="kv">${kp[2].toFixed(2)}</span></div>`;
+        }).join("") + `</div></div>`;
+      }
+    }
     const boxHdr = f.probs
       ? `DFL: 箱の 4 辺を ${REG_MAX} 段階の確率分布で予測し、期待値を距離にする（${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3} のマス (${f.gx}, ${f.gy}) · stride ${f.stride}）`
       : `箱の直接回帰（DFL なし, reg_max=1）: 4 辺の距離を直接予測（${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3} のマス (${f.gx}, ${f.gy}) · stride ${f.stride}）`;
@@ -1103,14 +1227,17 @@ function unitTensors(i, k) {
 async function fillValues() {
   const body = $("val-body"), i = sel.layer, cd = clsData();
   const fBoxes = filteredBoxes(), fCands = filteredCands(), lvs = activeLevels(), at = activeAttn(), dfl = activeDfl();
-  const drawTarget = (g, s, lw, label) => {
-    if (fBoxes.length) drawBoxes(g, fBoxes, D.names, s, lw, label);
-    else if (cd) drawDflAnchorBox(g, dfl, s, lw, label);
+  const drawTarget = async (g, s, lw, label, showExtras = true) => {
+    if (fBoxes.length) {
+      if (showExtras && TASK === "seg") await drawSegMasks(g, fBoxes, D.names, Math.round(640 * s), 0.45);
+      drawBoxes(g, fBoxes, D.names, s, lw, label);
+      if (showExtras && TASK === "pose") drawPoseSkeletons(g, fBoxes, D.pose, s);
+    } else if (cd) drawDflAnchorBox(g, dfl, s, lw, label);
   };
   const ic = $("in-canvas");
   if (ic) {
-    if (showHeat && i >= 0 && i < HEAD) overlay(ic, layerMapSrc(i), 0.72).then(g => drawTarget(g, 1, 2, false));
-    else overlay(ic, null).then(g => drawTarget(g, 1, 4, true));
+    if (showHeat && i >= 0 && i < HEAD) overlay(ic, layerMapSrc(i), 0.72).then(g => drawTarget(g, 1, 2, false, false));
+    else overlay(ic, null).then(g => drawTarget(g, 1, 4, true, true));
   }
   for (const c of body.querySelectorAll("canvas[data-mean]")) colorized(layerMapSrc(+c.dataset.mean), c);
   for (const c of body.querySelectorAll("canvas[data-raw-mean]")) colorized(D.layers[+c.dataset.rawMean].mean, c);
@@ -1132,8 +1259,24 @@ async function fillValues() {
     });
   }
   const fc = $("fig-cand"); if (fc) overlay(fc, null, 0, 320).then(g => { g.globalAlpha = 0.6; drawBoxes(g, fCands, D.names, 0.5, 1.5, false); g.globalAlpha = 1; });
-  const ff = $("fig-final"); if (ff) overlay(ff, null, 0, 320).then(g => drawTarget(g, 0.5, 2, true));
+  const ff = $("fig-final"); if (ff) overlay(ff, null, 0, 320).then(g => drawTarget(g, 0.5, 2, true, true));
   const fd = $("fig-dfl"); if (fd) drawDflFigure(fd, D.image, dfl);
+  if (D.seg) {
+    for (const c of body.querySelectorAll("canvas[data-proto]")) {
+      const p = D.seg.protos[+c.dataset.proto];
+      if (p) colorized(p.img, c);
+    }
+    const fso = $("fig-seg-one");
+    if (fso) {
+      const b = fBoxes[+fso.dataset.inst];
+      if (b) overlay(fso, null, 0, 320).then(async g => { await drawSegMasks(g, [b], D.names, 320, 0.58); drawBoxes(g, [b], D.names, 0.5, 2.5, true); });
+    }
+  }
+  const fpo = $("fig-pose-one");
+  if (fpo && D.pose) {
+    const b = fBoxes[+fpo.dataset.inst];
+    if (b) overlay(fpo, null, 0, 320).then(g => { drawBoxes(g, [b], D.names, 0.5, 2, false); drawPoseSkeletons(g, [b], D.pose, 0.5); });
+  }
   for (const c of body.querySelectorAll("canvas[data-rgb]")) {
     const k = +c.dataset.rgb, im = await loadImg(D.image); c.width = c.height = 160;
     const g = c.getContext("2d"); g.drawImage(im, 0, 0, 160, 160);
@@ -1151,15 +1294,18 @@ function renderAll(body) {
     const [, C, H, W] = outShape(i);
     s += `<div class="card fam-${famOf(i)}${sel.layer === i ? " active" : ""}" data-l="${i}"><div class="h"><b>L${i}</b>${esc(NAME[i])}</div>`;
     if (i < HEAD) s += `<canvas data-mean="${i}"></canvas><div class="s">${cd && !cd.layers[i].active ? "寄与なし · " : ""}${C}×${H}×${W}</div>`;
-    else s += `<canvas data-final="1"></canvas><div class="s">(1,84,8400) → ${cd && !fBoxes.length ? `最大 ${fmtScore(cd.maxscore)}` : `${fBoxes.length} 個`}</div>`;
+    else s += `<canvas data-final="1"></canvas><div class="s">${tup(D.out_shape)} → ${cd && !fBoxes.length ? `最大 ${fmtScore(cd.maxscore)}` : `${fBoxes.length} 個`}</div>`;
     s += `</div>`;
   }
   body.innerHTML = s + "</div>";
   for (const c of body.querySelectorAll("canvas[data-mean]")) colorized(layerMapSrc(+c.dataset.mean), c);
-  for (const c of body.querySelectorAll("canvas[data-final]")) overlay(c, null, 0, 320).then(g => {
+  for (const c of body.querySelectorAll("canvas[data-final]")) overlay(c, null, 0, 320).then(async g => {
     if (c.dataset.final === "1") {
-      if (fBoxes.length) drawBoxes(g, fBoxes, D.names, 0.5, 2, false);
-      else if (cd) drawDflAnchorBox(g, dfl, 0.5, 2, false);
+      if (fBoxes.length) {
+        if (TASK === "seg") await drawSegMasks(g, fBoxes, D.names, 320, 0.45);
+        drawBoxes(g, fBoxes, D.names, 0.5, 2, false);
+        if (TASK === "pose") drawPoseSkeletons(g, fBoxes, D.pose, 0.5);
+      } else if (cd) drawDflAnchorBox(g, dfl, 0.5, 2, false);
     }
   });
 }
@@ -1211,6 +1357,7 @@ function setClass(val) {
     else return;
   }
   selCls = next;
+  selInst = 0;
   clsPicker.syncControls(); badge();
   renderDiagram(); renderValues(); strip();
 }
@@ -1258,6 +1405,8 @@ $("val-body").addEventListener("click", e => {
   const op = e.target.closest("[data-open-picker]"); if (op) { clsPicker.toggle(true); return; }
   const sc = e.target.closest("[data-set-cls]"); if (sc) { setClass(sc.dataset.setCls); return; }
   const pk = e.target.closest("[data-pick-cls]"); if (pk) { const cid = +pk.dataset.pickCls; setClass(selCls === cid ? null : cid); return; }
+  const ins = e.target.closest("[data-inst]"); if (ins) { selInst = +ins.dataset.inst; renderValues(); return; }
+  const tp = e.target.closest("[data-toggle-protos]"); if (tp) { showAllProtos = !showAllProtos; renderValues(); return; }
   const c = e.target.closest(".card[data-l]"); if (c) { mode = "sel"; select(+c.dataset.l, null, true); }
 });
 $("mode-sel").onclick = () => { mode = "sel"; renderValues(); };

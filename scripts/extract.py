@@ -5,10 +5,19 @@
   python scripts/extract.py --model yolov8   # yolov8 → data/yolov8/data.json
 """
 import argparse, json, pathlib, sys
-import numpy as np, torch, ultralytics
+import cv2, numpy as np, torch, ultralytics
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from common import MODELS, REPO_ROOT, decode_detections, jpg, load_model_and_sample, png_cam, png_gray, run_layers
+from common import MODELS, REPO_ROOT, b64, decode_detections, jpg, load_model_and_sample, png_cam, png_gray, run_layers
+
+COCO_KPTS = [
+    "鼻", "左目", "右目", "左耳", "右耳", "左肩", "右肩", "左肘", "右肘",
+    "左手首", "右手首", "左腰", "右腰", "左膝", "右膝", "左足首", "右足首",
+]
+COCO_SKELETON = [
+    [0, 1], [0, 2], [1, 3], [2, 4], [5, 6], [5, 7], [7, 9], [6, 8], [8, 10],
+    [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+]
 
 ap = argparse.ArgumentParser()
 ap.add_argument("out", nargs="?", default=None)
@@ -22,6 +31,8 @@ OUT.parent.mkdir(parents=True, exist_ok=True)
 model, img0, img, x, src_name = load_model_and_sample(cfg["weights"])
 names = model.names
 det = model.model[-1]
+task = cfg.get("task", "detect")
+nc = int(det.nc)
 n_layers = len(model.model)
 head_idx = n_layers - 1
 attn_layer = cfg["attn_layer"]
@@ -67,7 +78,35 @@ with torch.no_grad():
             heat=png_gray(mx.numpy() ** 0.5, f.shape[2]), maxscore=float(mx.max()),
             _box=box, _sc=sc,
         ))
-    pred, scores, cls_max, cands, boxes, class_order = decode_detections(model(x), names)
+    raw_out = model(x)
+    proto_t = raw_out[0][1] if isinstance(raw_out[0], tuple) and len(raw_out[0]) > 1 else None
+    pred, scores, cls_max, cands, boxes, class_order = decode_detections(raw_out, names, nc=nc, keep_extra=(task != "detect"))
+
+    seg_data = None
+    pose_data = None
+    if task == "seg" and proto_t is not None:
+        proto_np = proto_t[0].numpy()  # (32, 160, 160)
+        nm, PH, PW = proto_np.shape
+        for b in boxes:
+            mc = np.asarray(b.pop("_extra"), np.float32)
+            logits = np.tensordot(mc, proto_np, axes=([0], [0]))  # (160, 160)
+            prob = 1.0 / (1.0 + np.exp(-np.clip(logits, -20, 20)))
+            x1, y1, x2, y2 = [v * PW / 640.0 for v in b["xyxy"]]
+            yy, xx = np.ogrid[:PH, :PW]
+            crop = (xx >= x1) & (xx <= x2) & (yy >= y1) & (yy <= y2)
+            mask_u8 = ((prob > 0.5) & crop).astype(np.uint8) * 255
+            b["mask"] = b64(cv2.imencode(".png", mask_u8)[1].tobytes(), "image/png")
+            b["mc"] = [round(float(v), 3) for v in mc]
+        seg_data = dict(
+            nm=nm, H=PH, W=PW,
+            protos=[dict(idx=k, img=png_gray(proto_np[k], 64)) for k in range(nm)],
+        )
+    elif task == "pose":
+        nk_pts, nk_dim = int(det.kpt_shape[0]), int(det.kpt_shape[1])
+        for b in boxes:
+            ex = np.asarray(b.pop("_extra"), np.float32).reshape(nk_pts, nk_dim)
+            b["kpts"] = [[round(float(p[0]), 1), round(float(p[1]), 1), round(float(p[2]), 3)] for p in ex]
+        pose_data = dict(kptShape=[nk_pts, nk_dim], kptNames=COCO_KPTS[:nk_pts], skeleton=COCO_SKELETON)
 
 for h in attn_hooks:
     h.remove()
@@ -187,7 +226,7 @@ for l in levels:
     l.pop("_box"); l.pop("_sc")
 
 meta = dict(
-    id=cfg["id"], title=cfg["title"], weights=cfg["weights"],
+    id=cfg["id"], title=cfg["title"], task=task, nc=nc, weights=cfg["weights"],
     n=n_layers, headIdx=head_idx, regMax=reg_max,
     attnLayer=attn_layer if A_attn is not None else None,
     canInfer=cfg["can_infer"],
@@ -201,6 +240,7 @@ data = dict(
     image=jpg(img), names={int(k): v for k, v in names.items()},
     layers=layers, levels=levels, candidates=len(cands), cands=cands, boxes=boxes,
     dfl=dfl, attn=attn, attnPool=attn_pool, out_shape=list(pred.shape),
+    seg=seg_data, pose=pose_data,
     classOrder=class_order, classes=classes,
 )
 json.dump(data, open(OUT, "w"), separators=(",", ":"))
