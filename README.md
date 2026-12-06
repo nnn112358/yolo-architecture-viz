@@ -8,7 +8,7 @@ Ultralytics YOLO（YOLOv8n / YOLOv9t / YOLOv10n / YOLO11n / YOLO26n）の計算�
 - 層をダブルクリック（またはコードの行末の ⊞）すると、その層が実際に呼ばれる PyTorch の演算に展開される。演算を選ぶと、モジュールのパス・`nn.Conv2d(...)` の定義・入出力の形・ultralytics のソース行が出る
 - 図・コード・値のどこで選んでも、ほかの 2 つが連動する。↑↓ キーで層（展開中は演算）を移動、Enter で展開
 
-公開ページ: https://nnn112358.github.io/yolo11-viz/
+公開ページ: https://nnn112358.github.io/yolo-architecture-viz/
 
 ## 好きな画像で試す
 
