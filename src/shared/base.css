@@ -64,7 +64,7 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .mini.active { background: var(--fg); color: var(--bg); border-color: var(--fg); font-weight: 600; }
 
 /* ---------- SVG 図の共通スタイル ---------- */
-.canvas { flex: 1; min-height: 0; overflow: auto; padding: 8px 8px 14px; outline: none; }
+.canvas { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 8px 8px 14px; outline: none; }
 .canvas > svg { display: block; margin: 0 auto; }
 svg.dg { font-family: var(--sans); user-select: none; -webkit-user-select: none; overflow: visible; }
 .fam-conv { --fam: var(--conv); --fam-soft: var(--conv-soft); }

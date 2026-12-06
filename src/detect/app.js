@@ -184,10 +184,12 @@ function renderDiagram() {
 }
 function fit() {
   const el = $("canvas"), svg = el.querySelector("svg"); if (!svg || !geo) return;
-  zoom = Math.min(1, Math.max(0.55, (el.clientWidth - 16) / geo.W));
-  svg.setAttribute("width", geo.W * zoom); svg.setAttribute("height", geo.H * zoom);
+  const avail = Math.max(0, el.offsetWidth - 36);
+  zoom = Math.min(1, Math.max(0.55, avail / geo.W));
+  svg.setAttribute("width", Math.floor(geo.W * zoom));
+  svg.setAttribute("height", Math.floor(geo.H * zoom));
 }
-new ResizeObserver(() => fit()).observe($("canvas"));
+new ResizeObserver(() => fit()).observe($("pane-left"));
 
 /* ================= Segment マスク合成パネル ================= */
 function segCoeffSVG(box) {
