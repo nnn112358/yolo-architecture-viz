@@ -297,7 +297,39 @@ def funcs_convt(mod, x_in, path, in_var="x"):
     )]
 
 
-def funcs_dfl(b2, dfl_mod, stride):
+def funcs_direct_box(b2, stride, head_idx=23):
+    """YOLO26 (reg_max=1, DFL なし) の直接 4 辺距離 → dist2bbox デコードを関数レベルに分解する。"""
+    with torch.no_grad():
+        B, C, H, W = b2.shape
+        lt, rb = b2.chunk(2, dim=1)  # (1, 2, H, W) each
+        gy, gx = torch.meshgrid(torch.arange(H, dtype=torch.float32) + 0.5, torch.arange(W, dtype=torch.float32) + 0.5, indexing="ij")
+        anc = torch.stack([gx, gy], dim=0).unsqueeze(0)  # (1, 2, H, W)
+        x1y1 = anc - lt
+        x2y2 = anc + rb
+        wh = (x2y2 - x1y1) * float(stride)
+    return [
+        dict(
+            op="nn.Identity", label="DFL なし (Identity)", fam="structure",
+            path=f"model.{head_idx}.dfl", mod="Identity()  # reg_max=1", weights="",
+            inShape=list(b2.shape), outShape=list(b2.shape), params=0,
+            code="dist = b2  # DFL (softmax 16 ビン) を使わず 4ch (l,t,r,b) をそのまま距離として使う",
+            desc="YOLO26 では DFL を廃止し、cv2.2 の 4 チャンネル出力をそのままアンカー中心からの 4 辺距離（左・上・右・下）として扱う。",
+            **_pack_fn_tensor(b2),
+        ),
+        dict(
+            op="Tensor.chunk / sub / add", label="anchor ∓ (l,t,r,b) × s", fam="router",
+            path=f"model.{head_idx} (dist2bbox)", mod=f"dist2bbox(stride={stride})", weights=f"anchors:(2, {H*W})",
+            inShape=list(b2.shape), outShape=list(b2.shape), params=0,
+            code=f"x1y1 = anchor - lt; x2y2 = anchor + rb; xywh = cat((x1y1+x2y2)/2, x2y2-x1y1) * {stride}",
+            desc=f"各マス中心座標から (左, 上) を引き、(右, 下) を足して stride={stride} 倍することで 640×640 画像上のバウンディングボックスを得る。",
+            mean=png_gray(wh[0].mean(0).numpy(), min(H, 64)),
+            ch=[dict(idx=k, img=png_gray(wh[0, k].numpy(), min(H, 48))) for k in range(2)],
+            stats=tensor_stats(wh.numpy()),
+        ),
+    ]
+
+
+def funcs_dfl(b2, dfl_mod, stride, head_idx=23):
     """DFL（64ch → 4辺距離）を Tensor.view → Tensor.softmax → F.conv2d(固定重み 0..15) に分解する。"""
     with torch.no_grad():
         B, C, H, W = b2.shape
@@ -309,7 +341,7 @@ def funcs_dfl(b2, dfl_mod, stride):
     return [
         dict(
             op="Tensor.view", label="Tensor.view (4×16)", fam="structure",
-            path="model.23.dfl", mod="view(1, 4, 16, H, W)", weights="",
+            path=f"model.{head_idx}.dfl", mod="view(1, 4, 16, H, W)", weights="",
             inShape=list(b2.shape), outShape=list(y0.shape), params=0,
             code=f"y0 = b2.view(1, 4, 16, {H}, {W})  # 4 辺 × 16 段階ビン",
             desc="64 チャンネルを「左・上・右・下の 4 辺 × 0〜15 の 16 ビン」の 5 次元テンソルに並べ替える（値そのものは不変）。",
@@ -317,7 +349,7 @@ def funcs_dfl(b2, dfl_mod, stride):
         ),
         dict(
             op="Tensor.softmax", label="Tensor.softmax (dim=2)", fam="attention",
-            path="model.23.dfl", mod="softmax(dim=2)", weights="",
+            path=f"model.{head_idx}.dfl", mod="softmax(dim=2)", weights="",
             inShape=list(y0.shape), outShape=list(y1.shape), params=0,
             code="y1 = y0.softmax(dim=2)  # 16 ビンの確率分布 (合計=1)",
             desc="各辺の 16 ビンを確率分布に変換する。マップは各辺分布の最大確率（ピークが鋭く確信が高いほど明るい）。",
@@ -327,7 +359,7 @@ def funcs_dfl(b2, dfl_mod, stride):
         ),
         dict(
             op="F.conv2d", label="F.conv2d (固定重み 0..15)", fam="router",
-            path="model.23.dfl.conv", mod=repr(dfl_mod.conv), weights="weight:(1, 16, 1, 1) [0..15 固定]",
+            path=f"model.{head_idx}.dfl.conv", mod=repr(dfl_mod.conv), weights="weight:(1, 16, 1, 1) [0..15 固定]",
             inShape=list(y1.shape), outShape=list(y2.shape), params=_mod_params(dfl_mod),
             code=f"dist = F.conv2d(y1.transpose(1,2), weight=[0..15])  # ×{stride} で px",
             desc=f"固定重み [0, 1, …, 15] との内積で各辺の期待値（マス単位の距離）を求める。stride={stride} 倍するとピクセル距離になる。",
@@ -336,13 +368,13 @@ def funcs_dfl(b2, dfl_mod, stride):
     ]
 
 
-def funcs_sigmoid(logits, nc):
+def funcs_sigmoid(logits, nc, head_idx=23):
     """Class 枝の torch.sigmoid を関数レベルで記録する。"""
     with torch.no_grad():
         y = logits.sigmoid()
     return [dict(
         op="torch.sigmoid", label=f"torch.sigmoid ({nc}ch)", fam="output",
-        path="model.23 (post)", mod="torch.sigmoid", weights="",
+        path=f"model.{head_idx} (post)", mod="torch.sigmoid", weights="",
         inShape=list(logits.shape), outShape=list(y.shape), params=0,
         code="probs = torch.sigmoid(logits)  # 1 / (1 + exp(-x))",
         desc=f"{nc} クラスそれぞれの生ロジットを独立に 0〜1 の確信度に変換する（多ラベル対応のため softmax ではなく sigmoid）。",

@@ -30,7 +30,7 @@ uv venv
 uv pip install ultralytics
 uv run python scripts/extract.py                  # YOLO11n の中間データとクラス別寄与を data/data.json に書き出す
 uv run python scripts/extract.py --model yolo11_seg # 他モデルも指定可（yolo11_seg / yolo11_pose / yolo26 / yolov8 / yolov9 / yolov10）
-uv run python scripts/extract_detect.py             # YOLO11n Detect Head の各中間層データを data/detect_data.json に書き出す
+uv run python scripts/extract_detect.py             # YOLO11n Detect Head を data/detect_data.json に書き出す（--model で v8/v9/v10/26 も対応）
 uv run python scripts/extract_segment_head.py       # YOLO11n-seg Segment Head の各中間層データを data/segment_head_data.json に書き出す
 uv run python scripts/extract_pose_head.py          # YOLO11n-pose Pose Head の各中間層データを data/pose_head_data.json に書き出す
 uv run python scripts/trace_ops.py                  # PyTorch 演算の対応表と途中出力を data/ops.json・data/units.json に保存（--model 対応）
@@ -51,9 +51,13 @@ uv run python scripts/export_onnx.py    # ブラウザ推論用モデル yolo11n
 ├── yolov8_viz.html          # 完成 HTML（YOLOv8n L0–L22）
 ├── yolov9_viz.html          # 完成 HTML（YOLOv9t L0–L22）
 ├── yolov10_viz.html         # 完成 HTML（YOLOv10n L0–L23・PSA / SCDown / v10Detect）
-├── yolo11n_detect_head_viz.html  # 完成 HTML（YOLO11n Detect Head 各中間層専用ページ）
-├── yolo11n_segment_head_viz.html # 完成 HTML（YOLO11n-seg Segment Head 各中間層・ProtoNet 専用ページ）
-├── yolo11n_pose_head_viz.html    # 完成 HTML（YOLO11n-pose Pose Head 各中間層・17 関節専用ページ）
+├── yolov8n_detect_head_viz.html  # 完成 HTML（YOLOv8n Detect Head · PyTorch 関数分解対応）
+├── yolov9t_detect_head_viz.html  # 完成 HTML（YOLOv9t Detect Head · PyTorch 関数分解対応）
+├── yolov10n_detect_head_viz.html # 完成 HTML（YOLOv10n v10Detect Head · PyTorch 関数分解対応）
+├── yolo11n_detect_head_viz.html  # 完成 HTML（YOLO11n Detect Head · PyTorch 関数分解対応）
+├── yolo11n_segment_head_viz.html # 完成 HTML（YOLO11n-seg Segment Head · ProtoNet & 関数分解対応）
+├── yolo11n_pose_head_viz.html    # 完成 HTML（YOLO11n-pose Pose Head · 17 関節 & 関数分解対応）
+├── yolo26n_detect_head_viz.html  # 完成 HTML（YOLO26n Detect Head · DFL なし直接回帰 & 関数分解対応）
 ├── yolo11n_viz.onnx         # ブラウザ推論用 ONNX（全中間層・注意行列・生出力付き）
 ├── src/                     # フロントエンドのソース（build.py がインライン結合）
 │   ├── shared/              # 両ページ共通のスタイル・描画・80ch クラス選択（base.css / common.js）

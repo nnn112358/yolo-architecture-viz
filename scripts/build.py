@@ -53,27 +53,15 @@ if __name__ == "__main__":
             ["app.js", "infer.js"],
             {"/*__DATA__*/": ddir / "data.json", "/*__OPS__*/": ddir / "ops.json", "/*__UNITVALS__*/": ddir / "units.json"},
         )
-    if (DATA / "detect_data.json").exists():
-        build_page(
-            "yolo11n_detect_head_viz.html",
-            "YOLO11n Detect Head — 各中間層の可視化",
-            "detect",
-            ["app.js"],
-            {"/*__HEAD_DATA__*/": DATA / "detect_data.json"},
-        )
-    if (DATA / "segment_head_data.json").exists():
-        build_page(
-            "yolo11n_segment_head_viz.html",
-            "YOLO11n-seg Segment Head — 各中間層の可視化",
-            "detect",
-            ["app.js"],
-            {"/*__HEAD_DATA__*/": DATA / "segment_head_data.json"},
-        )
-    if (DATA / "pose_head_data.json").exists():
-        build_page(
-            "yolo11n_pose_head_viz.html",
-            "YOLO11n-pose Pose Head — 各中間層の可視化",
-            "detect",
-            ["app.js"],
-            {"/*__HEAD_DATA__*/": DATA / "pose_head_data.json"},
-        )
+    HEAD_PAGES = [
+        ("yolov8n_detect_head_viz.html", "YOLOv8n Detect Head — 各中間層の可視化", DATA / "yolov8" / "detect_data.json"),
+        ("yolov9t_detect_head_viz.html", "YOLOv9t Detect Head — 各中間層の可視化", DATA / "yolov9" / "detect_data.json"),
+        ("yolov10n_detect_head_viz.html", "YOLOv10n v10Detect Head — 各中間層の可視化", DATA / "yolov10" / "detect_data.json"),
+        ("yolo11n_detect_head_viz.html", "YOLO11n Detect Head — 各中間層の可視化", DATA / "detect_data.json"),
+        ("yolo11n_segment_head_viz.html", "YOLO11n-seg Segment Head — 各中間層の可視化", DATA / "segment_head_data.json"),
+        ("yolo11n_pose_head_viz.html", "YOLO11n-pose Pose Head — 各中間層の可視化", DATA / "pose_head_data.json"),
+        ("yolo26n_detect_head_viz.html", "YOLO26n Detect Head — 各中間層の可視化", DATA / "yolo26" / "detect_data.json"),
+    ]
+    for out_name, title, dpath in HEAD_PAGES:
+        if dpath.exists():
+            build_page(out_name, title, "detect", ["app.js"], {"/*__HEAD_DATA__*/": dpath})
