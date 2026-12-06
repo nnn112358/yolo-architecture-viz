@@ -4,6 +4,8 @@
 .model-nav a + a { border-left: 1px solid var(--line); }
 .model-nav a:hover { background: var(--op); color: var(--fg); }
 .model-nav a.active { background: var(--fg); color: var(--bg); }
+.head-link { flex: none; display: inline-flex; align-items: center; font: 600 10.5px var(--sans); color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 999px; padding: 2px 9px; height: 22px; text-decoration: none; white-space: nowrap; }
+.head-link:hover { background: var(--accent); color: #111; }
 .spec-pill { flex: 0 1 auto; min-width: 0; font: 600 10.5px var(--mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .collapse-pill { margin-left: auto; font: 600 10.5px var(--sans); color: var(--bg); background: var(--fg); border: 0; border-radius: 999px; padding: 2px 9px; height: 22px; cursor: pointer; white-space: nowrap; }
 .upload { color: var(--ff); background: var(--ff-soft); border-color: color-mix(in srgb, var(--ff) 45%, transparent); font-weight: 600; }

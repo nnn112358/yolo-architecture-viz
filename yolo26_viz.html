@@ -168,6 +168,8 @@ svg.dg { font-family: var(--sans); user-select: none; -webkit-user-select: none;
 .model-nav a + a { border-left: 1px solid var(--line); }
 .model-nav a:hover { background: var(--op); color: var(--fg); }
 .model-nav a.active { background: var(--fg); color: var(--bg); }
+.head-link { flex: none; display: inline-flex; align-items: center; font: 600 10.5px var(--sans); color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 999px; padding: 2px 9px; height: 22px; text-decoration: none; white-space: nowrap; }
+.head-link:hover { background: var(--accent); color: #111; }
 .spec-pill { flex: 0 1 auto; min-width: 0; font: 600 10.5px var(--mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .collapse-pill { margin-left: auto; font: 600 10.5px var(--sans); color: var(--bg); background: var(--fg); border: 0; border-radius: 999px; padding: 2px 9px; height: 22px; cursor: pointer; white-space: nowrap; }
 .upload { color: var(--ff); background: var(--ff-soft); border-color: color-mix(in srgb, var(--ff) 45%, transparent); font-weight: 600; }
@@ -258,6 +260,7 @@ svg.dg { font-family: var(--sans); user-select: none; -webkit-user-select: none;
       <div class="diag-top">
         <span class="title-pill" id="title-pill">YOLO 計算モデル</span>
         <nav class="model-nav" id="model-nav" aria-label="モデル切替"></nav>
+        <a class="head-link" id="head-link" hidden></a>
         <span class="spec-pill" id="spec-pill"></span>
         <label class="thumb-ctl" title="左図の中間層画像の大きさを変更">
           <span>画像</span>
@@ -672,6 +675,15 @@ const MODEL_LINKS = [
   { id: "yolo11_pose", label: "11-pose", file: "yolo11_pose_viz.html", title: "YOLO11n-pose" },
   { id: "yolo26", label: "26", file: "yolo26_viz.html", title: "YOLO26n" },
 ];
+const HEAD_PAGES = {
+  yolov8: ["yolov8n_detect_head_viz.html", "Detect Head 詳細 →"],
+  yolov9: ["yolov9t_detect_head_viz.html", "Detect Head 詳細 →"],
+  yolov10: ["yolov10n_detect_head_viz.html", "v10Detect Head 詳細 →"],
+  yolo11: ["yolo11n_detect_head_viz.html", "Detect Head 詳細 →"],
+  yolo11_seg: ["yolo11n_segment_head_viz.html", "Segment Head 詳細 →"],
+  yolo11_pose: ["yolo11n_pose_head_viz.html", "Pose Head 詳細 →"],
+  yolo26: ["yolo26n_detect_head_viz.html", "Detect Head 詳細 →"],
+};
 const NOTES = {};
 for (let i = 0; i < HEAD; i++) {
   if (typ(i) === "SPPF") NOTES[i] = "<code>max_pool2d</code> が 6 回あるのは、ultralytics が CPU では 5×5 の最大値プーリングを 1×5 と 5×1 の 2 回に分けて計算するため（結果は 5×5 と同じ）。GPU では 3 回。";
@@ -1071,16 +1083,8 @@ function renderValues() {
     const ins = i >= 0 ? inputsOf(i) : [];
     d += `<div class="hdr fam-${famOf(i)}"><span class="badge">${i < 0 ? "入力 x" : `L${i} · ${typ(i)}`}</span>${i >= 0 ? `<span class="spec">${esc(spec(i))}</span>` : ""}`;
     if (i >= 0) d += `<button type="button" class="act-btn" data-exp="${i}">${expanded.has(i) ? "⊟ 展開を閉じる" : "⊞ PyTorch の演算に展開"}</button>`;
-    const HEAD_PAGE = {
-      yolov8: ["yolov8n_detect_head_viz.html", "Detect Head 中間層ページ →"],
-      yolov9: ["yolov9t_detect_head_viz.html", "Detect Head 中間層ページ →"],
-      yolov10: ["yolov10n_detect_head_viz.html", "v10Detect Head 中間層ページ →"],
-      yolo11: ["yolo11n_detect_head_viz.html", "Detect Head 中間層ページ →"],
-      yolo11_seg: ["yolo11n_segment_head_viz.html", "Segment Head 中間層ページ →"],
-      yolo11_pose: ["yolo11n_pose_head_viz.html", "Pose Head 中間層ページ →"],
-      yolo26: ["yolo26n_detect_head_viz.html", "Detect Head 中間層ページ →"],
-    }[META.id];
-    if (i === HEAD && HEAD_PAGE) d += `<a class="act-btn" href="${HEAD_PAGE[0]}" style="text-decoration:none;display:inline-flex;align-items:center">${HEAD_PAGE[1]}</a>`;
+    const hp = HEAD_PAGES[META.id];
+    if (i === HEAD && hp) d += `<a class="act-btn" href="${hp[0]}" style="text-decoration:none;display:inline-flex;align-items:center">${hp[1]}</a>`;
     d += `</div><div class="formula">${i >= 0 ? `入力 ${ins.map(j => `${vname(j)} ${tup(outShape(j))}`).join(" + ")} → ` : ""}出力 ${tup(outShape(i))}${i >= 0 ? ` · ${fmt(paramsOf(i))} params` : ""}</div>`;
     d += `<p class="desc">${descOf(i)}</p>`;
     if (i >= 0) {
@@ -1451,6 +1455,8 @@ bindDivider($("divider"), "pane-left", "pane-right");
 bindDivider($("h-divider"), "pane-code", "pane-values");
 $("title-pill").textContent = `${META.title} 計算モデル`;
 $("model-nav").innerHTML = MODEL_LINKS.map(m => `<a href="${m.file}" class="${m.id === META.id ? "active" : ""}" title="${m.title} の可視化を開く">${m.label}</a>`).join("");
+const topHp = HEAD_PAGES[META.id];
+if (topHp) { const hlEl = $("head-link"); hlEl.href = topHp[0]; hlEl.textContent = topHp[1]; hlEl.title = `${META.title} の Head 各中間層・PyTorch 関数可視化を開く`; hlEl.hidden = false; }
 $("spec-pill").textContent = `${N} 層 (L0–L${HEAD}) · ${fmt(D.total_params)} params · クリックで選択 / ダブルクリックで展開`;
 clsPicker.populate();
 badge();
