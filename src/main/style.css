@@ -1,4 +1,9 @@
-/* モデル全体ページ（yolo11_viz.html）固有のスタイル */
+/* モデル全体ページ（yolo*_viz.html）固有のスタイル */
+.model-nav { flex: none; display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--surface); }
+.model-nav a { font: 600 10.5px var(--mono); color: var(--muted); text-decoration: none; padding: 2px 7px; height: 20px; display: inline-flex; align-items: center; white-space: nowrap; }
+.model-nav a + a { border-left: 1px solid var(--line); }
+.model-nav a:hover { background: var(--op); color: var(--fg); }
+.model-nav a.active { background: var(--fg); color: var(--bg); }
 .spec-pill { flex: 0 1 auto; min-width: 0; font: 600 10.5px var(--mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .collapse-pill { margin-left: auto; font: 600 10.5px var(--sans); color: var(--bg); background: var(--fg); border: 0; border-radius: 999px; padding: 2px 9px; height: 22px; cursor: pointer; white-space: nowrap; }
 .upload { color: var(--ff); background: var(--ff-soft); border-color: color-mix(in srgb, var(--ff) 45%, transparent); font-weight: 600; }

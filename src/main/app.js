@@ -8,45 +8,80 @@ const shapeTxt = s => Array.isArray(s[0]) ? s.map(tup).join(" ") : tup(s);
 const overlay = (canvas, heatSrc, alpha = 0.6, size = 640) => overlayImg(canvas, D.image, heatSrc, alpha, size);
 
 /* ================= モデルの構造 ================= */
-const N = 24;                                  // L0〜L23
+const META = SAMPLE.meta;
+const N = META.n;
+const HEAD = META.headIdx;
 const spec = i => OPS[i].spec, typ = i => OPS[i].type;
 const inputsOf = i => { const f = OPS[i].f; return (Array.isArray(f) ? f : [f]).map(j => j === -1 ? i - 1 : j); };
 const usersOf = i => [...Array(N).keys()].filter(j => inputsOf(j).includes(i));
 const vname = j => j < 0 ? "x" : "x" + j;
-const outShape = i => i < 0 ? [1, 3, 640, 640] : i < 23 ? [1, D.layers[i].C, D.layers[i].H, D.layers[i].W] : D.out_shape;
+const outShape = i => i < 0 ? [1, 3, 640, 640] : i < HEAD ? [1, D.layers[i].C, D.layers[i].H, D.layers[i].W] : D.out_shape;
 const paramsOf = i => OPS[i].units.reduce((s, u) => s + u.params, 0);
-const FAM = { Conv: "conv", C3k2: "ff", SPPF: "router", C2PSA: "attention", Upsample: "structure", Concat: "structure", Detect: "output" };
-const famOf = i => i < 0 ? "structure" : FAM[typ(i)];
-const COL = i => i <= 10 ? 0 : i <= 16 ? 1 : i <= 22 ? 2 : 3;
-const ROW = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 7, 6, 5, 4, 3, 2, 3, 5, 6, 7, 9, 10, 4];
-const NAME = ["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4", "Conv · P5/32", "C3k2",
-  "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4", "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2",
-  "Concat (+N4)", "C3k2 · 出力 P4", "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Detect"];
-const COLS = ["BACKBONE (L0–L10)", "NECK · FPN 上向き (L11–L16)", "NECK · PAN 下向き (L17–L22)", "HEAD (L23)"];
-const NOTES = {
-  9: "<code>max_pool2d</code> が 6 回あるのは、ultralytics が CPU では 5×5 の最大値プーリングを 1×5 と 5×1 の 2 回に分けて計算するため（結果は 5×5 と同じ）。GPU では 3 回。",
-  10: "注意の部分は <code>nn.MultiheadAttention</code> を使わず、<code>view</code>・<code>split</code>・<code>transpose</code>・<code>@</code>・<code>softmax</code> を直接呼んでいる。<code>0.1768</code> は 1/√32（キーの次元 32）。",
-  23: "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時だけ走る後処理。箱の 16 段階の分布を距離に直し、<code>anchors</code>（マスの中心）から xywh に変換して <code>strides</code> 倍する。",
+const FAM = {
+  Conv: "conv", SCDown: "conv", AConv: "conv",
+  C3k2: "ff", C2f: "ff", C2fCIB: "ff", ELAN1: "ff", RepNCSPELAN4: "ff",
+  SPPF: "router", SPPELAN: "router",
+  C2PSA: "attention", PSA: "attention",
+  Upsample: "structure", Concat: "structure",
+  Detect: "output", v10Detect: "output",
 };
+const famOf = i => i < 0 ? "structure" : (FAM[typ(i)] || "structure");
+const COL = i => META.colOf[i];
+const ROW = META.rowOf;
+const NROWS = Math.max(...ROW) + 1;
+const NAME = META.names;
+const COLS = META.cols;
+const ROLE = META.roles;
+const ATTN_LAYER = META.attnLayer;
+const REG_MAX = META.regMax;
+const MODEL_LINKS = [
+  { id: "yolov8", label: "v8", file: "yolov8_viz.html", title: "YOLOv8n" },
+  { id: "yolov9", label: "v9", file: "yolov9_viz.html", title: "YOLOv9t" },
+  { id: "yolov10", label: "v10", file: "yolov10_viz.html", title: "YOLOv10n" },
+  { id: "yolo11", label: "11", file: "yolo11_viz.html", title: "YOLO11n" },
+  { id: "yolo26", label: "26", file: "yolo26_viz.html", title: "YOLO26n" },
+];
+const NOTES = {};
+for (let i = 0; i < HEAD; i++) {
+  if (typ(i) === "SPPF") NOTES[i] = "<code>max_pool2d</code> が 6 回あるのは、ultralytics が CPU では 5×5 の最大値プーリングを 1×5 と 5×1 の 2 回に分けて計算するため（結果は 5×5 と同じ）。GPU では 3 回。";
+}
+if (ATTN_LAYER !== null) {
+  NOTES[ATTN_LAYER] = "注意の部分は <code>nn.MultiheadAttention</code> を使わず、<code>view</code>・<code>split</code>・<code>transpose</code>・<code>@</code>・<code>softmax</code> を直接呼んでいる。";
+}
+NOTES[HEAD] = REG_MAX === 1
+  ? `${META.title} の Detect は DFL（16 段階の分布予測）を廃止し、箱の 4 辺の距離を 4ch で直接予測する（<code>reg_max=1</code>）。推論時の後処理で <code>anchors</code> から xywh に変換し <code>strides</code> 倍する。`
+  : (typ(HEAD) === "v10Detect"
+    ? "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時の後処理。<code>v10Detect</code> は学習時の one2many 枝と NMS-free 用の one2one 枝の両方を内蔵している。"
+    : "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時だけ走る後処理。箱の 16 段階の分布を距離に直し、<code>anchors</code>（マスの中心）から xywh に変換して <code>strides</code> 倍する。");
 function descOf(i) {
   if (i < 0) return `元の画像を長辺 640 に縮小し、余白を灰色（114）で埋めて 640×640 にする（letterbox）。画素値を 0〜1 にして RGB の 3 チャンネルに並べたものが <code>x</code>。`;
   const t = typ(i), [, C, H] = outShape(i);
-  if (t === "Conv") return i <= 7
+  if (t === "Conv") return COL(i) === 0
     ? `3×3・ストライド 2 の畳み込みで縦横を半分（${H}×${H}）にし、チャンネルを ${C} にする。畳み込み → BatchNorm → SiLU の 3 つで 1 組。`
     : `PAN の下向きの経路。3×3・ストライド 2 の畳み込みで縦横を半分（${H}×${H}）にして、1 段粗い特徴と合流させる。`;
-  if (t === "C3k2") return `1×1 Conv で広げてチャンネルを 2 つに分け（<code>chunk</code>）、片方だけを ${spec(i).includes("c3k=True") ? "C3k（Bottleneck 2 段の小さな CSP）" : "Bottleneck（3×3 Conv 2 回 + 足し算の近道）"}に通す。分けた 2 つと処理した結果を <code>cat</code> して、1×1 Conv で ${C} チャンネルにまとめる。`;
+  if (t === "SCDown") return `YOLOv10 の空間・チャンネル分離ダウンサンプリング。1×1 Conv でチャンネルを ${C} に調整してから、3×3・ストライド 2 の depthwise Conv で縦横を半分（${H}×${H}）にし、計算量を抑える。`;
+  if (t === "AConv") return `YOLOv9 のダウンサンプリング層。2×2 の平均プーリング（<code>avg_pool2d</code>）で平滑化してから 3×3・ストライド 2 の Conv で縦横を半分（${H}×${H}）にし、情報の欠落を抑える。`;
+  if (t === "C2f") return `1×1 Conv で広げてチャンネルを 2 つに分け（<code>chunk</code>）、片方を Bottleneck に順に通しながら途中の出力をすべて <code>cat</code> し、1×1 Conv で ${C} チャンネルにまとめる（YOLOv8/v10 の基本ブロック）。`;
+  if (t === "C2fCIB") return `C2f の Bottleneck を CIB（Compact Inverted Block: depthwise Conv 中心の軽量ブロック）に置き換えた層（YOLOv10 の高チャンネル段で使用）。`;
+  if (t === "C3k2") return `1×1 Conv で広げてチャンネルを 2 つに分け（<code>chunk</code>）、片方だけを ${NAME[i].includes("PSA") ? "C3k / PSABlock（畳み込み + 自己注意）" : spec(i).includes("c3k=True") ? "C3k（Bottleneck 2 段の小さな CSP）" : "Bottleneck（3×3 Conv 2 回 + 足し算の近道）"}に通す。分けた 2 つと処理した結果を <code>cat</code> して、1×1 Conv で ${C} チャンネルにまとめる。`;
+  if (t === "ELAN1") return `YOLOv9 の ELAN ブロック。1×1 Conv でチャンネルを 2 つに分け、片方を 3×3 Conv で段階的に処理した途中の特徴をすべて <code>cat</code> して ${C} チャンネルに統合する。`;
+  if (t === "RepNCSPELAN4") return `YOLOv9 の主力ブロック（CSP + ELAN + RepNConv）。1×1 Conv で 2 分割した特徴を RepNCSP（再パラメータ化可能な残差ブロック）と 3×3 Conv に順に通し、全段階を <code>cat</code> して ${C} チャンネルにまとめる。`;
   if (t === "SPPF") return `1×1 Conv で半分に絞ってから、5×5 の最大値プーリングを 3 回重ねる。プーリング前と 3 回分の 4 つを <code>cat</code> すると、5・9・13 マス四方を見たのと同じ範囲の情報が 1 つにまとまる。`;
-  if (t === "C2PSA") return `半分のチャンネルだけを PSA（2 ヘッドの自己注意 + FFN）に通す。20×20 = 400 マスのそれぞれが、他の 400 マスすべてとの関連度（400×400）を計算して情報を集める。画像全体の文脈が入るのはこの層だけ。`;
+  if (t === "SPPELAN") return `YOLOv9 の空間ピラミッドプーリング層。1×1 Conv でチャンネルを絞ったあと、5×5 最大値プーリングを 3 回重ねた結果をすべて <code>cat</code> し、1×1 Conv で ${C} チャンネルにまとめる。`;
+  if (t === "C2PSA") return `半分のチャンネルだけを PSA（マルチヘッド自己注意 + FFN）に通す。20×20 = 400 マスのそれぞれが、他の 400 マスすべてとの関連度（400×400）を計算して画像全体の文脈を集める。`;
+  if (t === "PSA") return `YOLOv10 の Partial Self-Attention。チャンネルを半分に分け、片方だけをマルチヘッド自己注意 + FFN に通して 20×20 = 400 マス全体の大域的な文脈を取り込み、もう片方と <code>cat</code> して戻す。`;
   if (t === "Upsample") return `最近傍補間（<code>F.interpolate</code>, nearest）で縦横を 2 倍（${H}×${H}）にする。学習するパラメータはない。`;
   if (t === "Concat") return `<code>torch.cat(dim=1)</code> でチャンネル方向に並べる（${inputsOf(i).map(j => `${vname(j)} ${outShape(j)[1]}ch`).join(" + ")} = ${C}ch）。深い層の「何があるか」と浅い層の「どこにあるか」を合わせる。`;
-  if (t === "Detect") return `3 つの解像度（80×80・40×40・20×20）の各マスで、箱（4 辺 × 16 段階の分布 = 64ch）とクラス（80ch）を別々の枝で予測する。全部で 6400 + 1600 + 400 = 8400 マス → <code>(1, 84, 8400)</code>。最後に NMS（確信度 0.25 以上、IoU 0.7）で重なりを除く。`;
+  if (t === "Detect" || t === "v10Detect") {
+    if (REG_MAX === 1) return `3 つの解像度（80×80・40×40・20×20）の各マスで、箱（4 辺の距離を直接予測 = 4ch, DFL なし）とクラス（80ch）を別々の枝で予測する。全部で 6400 + 1600 + 400 = 8400 マス → <code>(1, 84, 8400)</code>。`;
+    return `3 つの解像度（80×80・40×40・20×20）の各マスで、箱（4 辺 × ${REG_MAX} 段階の分布 = ${4 * REG_MAX}ch）とクラス（80ch）を別々の枝で予測する。全部で 6400 + 1600 + 400 = 8400 マス → <code>(1, 84, 8400)</code>。最後に NMS（確信度 0.25 以上、IoU 0.7）で重なりを除く。`;
+  }
   return "";
 }
-const ROLE = { 4: "P3 として L15 でも使う", 6: "P4 として L12 でも使う", 10: "P5 として L21 でも使う", 13: "N4 として L18 でも使う", 16: "小さい物体用（80×80）として Detect へ", 19: "中くらいの物体用（40×40）として Detect へ", 22: "大きい物体用（20×20）として Detect へ" };
 
 /* ---------- ユニット表示名 ---------- */
 const UFAM = { conv: "conv", chunk: "structure", split: "structure", cat: "structure", view: "structure", reshape: "structure", transpose: "structure", unsqueeze: "structure",
-  interpolate: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", max_pool2d: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
+  interpolate: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", max_pool2d: "router", avg_pool2d: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
 function unitLabel(u) {
   if (u.kind === "conv") {
     const [, k] = /^(\d+)×/.exec(u.cmt) || [];
@@ -54,15 +89,16 @@ function unitLabel(u) {
     return `${name} ${k}×${k}${u.cmt.includes("s2") ? " s2" : ""}${u.cmt.includes("depthwise") ? " dw" : ""}`;
   }
   if (u.kind === "max_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `max_pool ${m ? m[1] + "×" + m[2] : ""}`; }
+  if (u.kind === "avg_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `avg_pool ${m ? m[1] + "×" + m[2] : ""}`; }
   if (u.kind === "chunk") return "chunk(2)";
-  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", matmul: "@ matmul", interpolate: "interpolate ×2" })[u.kind] || u.kind;
+  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", matmul: "@ matmul", interpolate: "interpolate ×2" })[u.kind] || u.kind;
 }
 const dimsShort = s => Array.isArray(s[0]) ? (s.every(t => t.join() === s[0].join()) ? `${s.length}× ${s[0].slice(1).join("×")}` : s.map(t => t.slice(1).join("×")).join(" | ")) : s.slice(1).join("×");
 
 /* ================= 状態 ================= */
 const expanded = new Set();
 const hiddenImgs = new Set();
-const hasImg = i => i >= 0 && i < 23 && !hiddenImgs.has(i);
+const hasImg = i => i >= 0 && i < HEAD && !hiddenImgs.has(i);
 let sel = { layer: 0, unit: null };
 let mode = "sel", showHeat = false;
 let selCls = null, layerDrawerOpen = false, thumbSize = 30, lastOnnx = null;
@@ -115,18 +151,18 @@ function subLayout(i) {
 let geo = null, zoom = 1;
 function layout() {
   const { nw, nh } = nodeDims(), COMPACT_H = 42;
-  const rowH = Array(11).fill(COMPACT_H + 14), colW = [NW, NW, NW, NW], sizes = {};
+  const rowH = Array(NROWS).fill(COMPACT_H + 14), colW = [NW, NW, NW, NW], sizes = {};
   for (let i = 0; i < N; i++) {
     let w, h;
     if (expanded.has(i)) { const s = subLayout(i); w = s.w; h = s.h; }
-    else if (i === 23) { w = NW; h = DET_H; }
+    else if (i === HEAD) { w = NW; h = DET_H; }
     else if (hasImg(i)) { w = nw; h = nh; }
     else { w = NW; h = COMPACT_H; }
     sizes[i] = { w, h };
     rowH[ROW[i]] = Math.max(rowH[ROW[i]], h + (expanded.has(i) ? 18 : 14));
     colW[COL(i)] = Math.max(colW[COL(i)], w);
   }
-  const rowY = [TOP]; for (let r = 1; r <= 11; r++) rowY[r] = rowY[r - 1] + rowH[r - 1];
+  const rowY = [TOP]; for (let r = 1; r <= NROWS; r++) rowY[r] = rowY[r - 1] + rowH[r - 1];
   const colX = [24]; for (let c = 1; c < 4; c++) colX[c] = colX[c - 1] + colW[c - 1] + CGAP;
   const box = {};
   for (let i = 0; i < N; i++) {
@@ -146,20 +182,20 @@ function edgePath(a, b, k, nIn) {
     return `M${A.cx},${A.y} L${B.cx},${B.y + B.h + 2}`;
   }
   const sy = portY(a, A);
-  const ty = b === 23 && !expanded.has(23) ? B.y + 46 + k * 20 : portY(b, B) + (nIn > 1 ? (k - (nIn - 1) / 2) * 10 : 0);
+  const ty = b === HEAD && !expanded.has(HEAD) ? B.y + 46 + k * 20 : portY(b, B) + (nIn > 1 ? (k - (nIn - 1) / 2) * 10 : 0);
   const xm = B.x - 14 - k * 9;
   return `M${A.x + A.w},${sy} L${xm},${sy} L${xm},${ty} L${B.x - 2},${ty}`;
 }
 
 /* ---------- 左図の中間画像表示トグル ---------- */
 const LAYER_GROUPS = [
-  { name: "Backbone", ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
-  { name: "FPN", ids: [11, 12, 13, 14, 15, 16] },
-  { name: "PAN", ids: [17, 18, 19, 20, 21, 22] },
+  { name: "Backbone", ids: [...Array(HEAD).keys()].filter(i => COL(i) === 0) },
+  { name: "FPN", ids: [...Array(HEAD).keys()].filter(i => COL(i) === 1) },
+  { name: "PAN", ids: [...Array(HEAD).keys()].filter(i => COL(i) === 2) },
 ];
 function updateLayerVisBtn() {
   const btn = $("layer-vis-btn");
-  btn.textContent = `画像表示 ${23 - hiddenImgs.size}/23`;
+  btn.textContent = `画像表示 ${HEAD - hiddenImgs.size}/${HEAD}`;
   btn.classList.toggle("filtered", hiddenImgs.size > 0 && !layerDrawerOpen);
   btn.classList.toggle("active", layerDrawerOpen);
   btn.setAttribute("aria-expanded", String(layerDrawerOpen));
@@ -178,7 +214,7 @@ function renderLayerDrawer() {
   }).join("");
 }
 function toggleLayerImg(i, hide) {
-  if (i < 0 || i >= 23) return;
+  if (i < 0 || i >= HEAD) return;
   const wantHide = hide ?? !hiddenImgs.has(i);
   if (wantHide) hiddenImgs.add(i); else hiddenImgs.delete(i);
   if (layerDrawerOpen) renderLayerDrawer();
@@ -186,8 +222,9 @@ function toggleLayerImg(i, hide) {
 }
 function applyLayerPreset(kind) {
   hiddenImgs.clear();
-  const keeps = { key: new Set([0, 1, 4, 6, 10, 16, 19, 22]), det: new Set([16, 19, 22]), backbone: new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), none: new Set() };
-  if (kind in keeps) for (let i = 0; i < 23; i++) if (!keeps[kind].has(i)) hiddenImgs.add(i);
+  const detIds = inputsOf(HEAD), bbIds = LAYER_GROUPS[0].ids;
+  const keeps = { key: new Set([0, 1, 4, 6, bbIds[bbIds.length - 1], ...detIds]), det: new Set(detIds), backbone: new Set(bbIds), none: new Set() };
+  if (kind in keeps) for (let i = 0; i < HEAD; i++) if (!keeps[kind].has(i)) hiddenImgs.add(i);
   if (layerDrawerOpen) renderLayerDrawer();
   renderDiagram();
 }
@@ -246,13 +283,13 @@ function markDiagram() {
 }
 function nodeSVG(i) {
   const b = geo.box[i], lit = sel.layer === i && sel.unit === null ? " lit" : "", [, C, H, W] = outShape(i);
-  const showIm = hasImg(i), noImgCls = i < 23 && !showIm ? " no-img" : "";
+  const showIm = hasImg(i), noImgCls = i < HEAD && !showIm ? " no-img" : "";
   let s = `<g class="node fam-${famOf(i)}${lit}${noImgCls}" data-l="${i}"><title>${esc(spec(i))}（ダブルクリックで中身を展開）</title>`;
   s += `<rect class="face" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="5"/>`;
   s += `<text class="lidx" x="${b.x + 6}" y="${b.y + 12}">L${i}</text>`;
-  if (i < 23) s += `<text class="hide-btn" data-toggle-img="${i}" x="${b.x + b.w - 22}" y="${b.y + 13}" text-anchor="end"><title>${showIm ? "この層の画像を非表示にする" : "この層の画像を表示する"}</title>${showIm ? "◫×" : "◫+"}</text>`;
+  if (i < HEAD) s += `<text class="hide-btn" data-toggle-img="${i}" x="${b.x + b.w - 22}" y="${b.y + 13}" text-anchor="end"><title>${showIm ? "この層の画像を非表示にする" : "この層の画像を表示する"}</title>${showIm ? "◫×" : "◫+"}</text>`;
   s += `<text class="exp" data-exp="${i}" x="${b.x + b.w - 7}" y="${b.y + 14}" text-anchor="end">⊞</text>`;
-  if (i < 23) {
+  if (i < HEAD) {
     const cin = inputsOf(i).reduce((a, j) => a + outShape(j)[1], 0), k = thumbKey(i), ts = thumbSize;
     if (!showIm) {
       s += `<text class="label" x="${b.cx}" y="${b.y + 20}" text-anchor="middle">${esc(NAME[i])}</text>`;
@@ -268,7 +305,7 @@ function nodeSVG(i) {
       s += `<text class="sub-l" x="${tx}" y="${cy + 11}" text-anchor="middle">${cin}→${C} · ${H}×${W}</text>`;
     }
   } else {
-    s += `<text class="label" x="${b.cx}" y="${b.y + 30}" text-anchor="middle">Detect Head</text>`;
+    s += `<text class="label" x="${b.cx}" y="${b.y + 30}" text-anchor="middle">${esc(NAME[i])}</text>`;
     ["P3/8 · 80×80 · 小", "P4/16 · 40×40 · 中", "P5/32 · 20×20 · 大"].forEach((t, k) => { s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${t}</text>`; });
     s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">→ (1,84,8400) → NMS</text>`;
   }
@@ -317,13 +354,20 @@ function hl(t) {
 const pad = (s, n) => s.length >= n ? s + "  " : s + " ".repeat(n - s.length);
 function codeLines() {
   const L = [], add = (text, o = {}) => L.push({ text, ...o });
-  add(`# YOLO11n の計算モデル: ultralytics DetectionModel の順伝播を層ごとに書き下したもの`, { plain: 1 });
+  const bbEnd = LAYER_GROUPS[0].ids.at(-1), fpnStart = LAYER_GROUPS[1].ids[0], fpnEnd = LAYER_GROUPS[1].ids.at(-1);
+  const panStart = LAYER_GROUPS[2].ids[0], panEnd = LAYER_GROUPS[2].ids.at(-1);
+  add(`# ${META.title} の計算モデル: ultralytics DetectionModel の順伝播を層ごとに書き下したもの`, { plain: 1 });
   add(`# パラメータ ${fmt(D.total_params)} 個 · 行末の ⊞ か行のダブルクリックで、その層を PyTorch の演算に展開`, { plain: 1 });
   add(`import torch, torch.nn.functional as F`, { plain: 1 });
   add(``, { plain: 1 });
-  add(`class YOLO11n(DetectionModel):`, { plain: 1 });
+  add(`class ${META.title}(DetectionModel):`, { plain: 1 });
   add(`    def forward(self, x):                   # x: (1,3,640,640) RGB 0〜1, letterbox 済み`, { layer: -1 });
-  const SEC = { 0: "Backbone (L0–L10): 解像度を 1/32 まで下げながら特徴を作る", 11: "Neck · FPN (L11–L16): 拡大して浅い層と合流（上向き）", 17: "Neck · PAN (L17–L22): 縮小して深い層と合流（下向き）", 23: "Head (L23): 3 つの解像度で箱とクラスを予測" };
+  const SEC = {
+    0: `Backbone (L0–L${bbEnd}): 解像度を 1/32 まで下げながら特徴を作る`,
+    [fpnStart]: `Neck · FPN (L${fpnStart}–L${fpnEnd}): 拡大して浅い層と合流（上向き）`,
+    [panStart]: `Neck · PAN (L${panStart}–L${panEnd}): 縮小して深い層と合流（下向き）`,
+    [HEAD]: `Head (L${HEAD}): 3 つの解像度で箱とクラスを予測`,
+  };
   for (let i = 0; i < N; i++) {
     if (SEC[i]) add(`        # === ${SEC[i]} ===`, { plain: 1 });
     const ins = inputsOf(i).map(vname), arg = ins.length > 1 ? `[${ins.join(", ")}]` : ins[0], ex = expanded.has(i);
@@ -333,7 +377,7 @@ function codeLines() {
       OPS[i].units.forEach((u, k) => add(pad(`            ${u.lhs} = ${u.rhs}`, 64) + `# ${u.cmt ? u.cmt + " " : ""}→ ${shapeTxt(u.out)}`, { layer: i, unit: k, sub: 1 }));
     }
   }
-  add(`        return x23                          # (1,84,8400) → NMS（conf 0.25, IoU 0.7）で箱にする`, { layer: 23 });
+  add(`        return x${HEAD}                          # (1,84,8400) → NMS（conf 0.25, IoU 0.7）で箱にする`, { layer: HEAD });
   return L;
 }
 function renderCode(scroll = true) {
@@ -349,7 +393,14 @@ function renderCode(scroll = true) {
 }
 
 /* ================= 値（右下） ================= */
-const CLS_UNITS = { 17: [0], 23: [1], 29: [2], 46: [0, 1, 2] };
+const CLS_UNITS = {};
+OPS[HEAD].units.forEach((u, k) => {
+  if (u.kind === "sigmoid" && Array.isArray(u.out) && u.out[1] === 80) CLS_UNITS[k] = [0, 1, 2];
+  else if (u.kind === "conv" && u.ops.length === 1 && Array.isArray(u.out) && u.out[1] === 80) {
+    const li = [80, 40, 20].indexOf(u.out[2]);
+    if (li >= 0) CLS_UNITS[k] = [li];
+  }
+});
 function renderValues() {
   const body = $("val-body");
   $("mode-sel").classList.toggle("active", mode === "sel"); $("mode-all").classList.toggle("active", mode === "all");
@@ -357,17 +408,18 @@ function renderValues() {
   const i = sel.layer, cd = clsData(), fBoxes = filteredBoxes();
   const cardTitle = cd ? `入力 · ch${cd.id} ${esc(cd.name)}（${fBoxes.length ? fBoxes.length + "個" : fmtScore(cd.maxscore)}）` : `入力画像${D.boxes.length ? " + 検出結果" : ""}`;
   const heatBtn = cd ? `L${i} の ${esc(cd.name)} 寄与を重ねる` : `L${i} の反応を重ねる`;
+  const inferTip = META.canInfer ? "<br>画像をドロップ・貼り付けしても差し替えられる（全層をブラウザで再計算）" : "";
   const card = `<div class="input-card" id="input-card"><div class="card-head"><span class="card-title">${cardTitle}</span><span class="card-shape">(1,3,640,640)</span></div>
     <canvas id="in-canvas" width="640" height="640"></canvas>
-    <div class="mini-row"><button type="button" class="mini${showHeat && i >= 0 && i < 23 ? "" : " active"}" data-heat="0">入力と検出</button>${i >= 0 && i < 23 ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">${heatBtn}</button>` : ""}</div>
-    <div class="tip">${esc(D.source)} · 元 ${D.orig[0]}×${D.orig[1]}<br>画像をドロップ・貼り付けしても差し替えられる（全層をブラウザで再計算）</div></div>`;
+    <div class="mini-row"><button type="button" class="mini${showHeat && i >= 0 && i < HEAD ? "" : " active"}" data-heat="0">入力と検出</button>${i >= 0 && i < HEAD ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">${heatBtn}</button>` : ""}</div>
+    <div class="tip">${esc(D.source)} · 元 ${D.orig[0]}×${D.orig[1]}${inferTip}</div></div>`;
   let d = "";
   if (sel.unit !== null) d = unitDetail(i, sel.unit);
   else {
     const ins = i >= 0 ? inputsOf(i) : [];
     d += `<div class="hdr fam-${famOf(i)}"><span class="badge">${i < 0 ? "入力 x" : `L${i} · ${typ(i)}`}</span>${i >= 0 ? `<span class="spec">${esc(spec(i))}</span>` : ""}`;
     if (i >= 0) d += `<button type="button" class="act-btn" data-exp="${i}">${expanded.has(i) ? "⊟ 展開を閉じる" : "⊞ PyTorch の演算に展開"}</button>`;
-    if (i === 23) d += `<a class="act-btn" href="detect_head_viz.html" style="text-decoration:none;display:inline-flex;align-items:center">Detect Head 中間層ページ →</a>`;
+    if (i === HEAD && META.id === "yolo11") d += `<a class="act-btn" href="detect_head_viz.html" style="text-decoration:none;display:inline-flex;align-items:center">Detect Head 中間層ページ →</a>`;
     d += `</div><div class="formula">${i >= 0 ? `入力 ${ins.map(j => `${vname(j)} ${tup(outShape(j))}`).join(" + ")} → ` : ""}出力 ${tup(outShape(i))}${i >= 0 ? ` · ${fmt(paramsOf(i))} params` : ""}</div>`;
     d += `<p class="desc">${descOf(i)}</p>`;
     if (i >= 0) {
@@ -384,7 +436,7 @@ function renderValues() {
 function tensorsOf(i) {
   let d = "";
   const cd = clsData();
-  if (i >= 0 && i < 23) {
+  if (i >= 0 && i < HEAD) {
     const l = D.layers[i];
     if (cd) {
       const cl = cd.layers[i], mLabel = cd.method === "hirescam" ? "HiResCAM" : "空間相関重み付け";
@@ -412,13 +464,13 @@ function tensorsOf(i) {
       d += `</div><div class="formula">ばらつき（標準偏差）が大きい順に 8 チャンネル。明るいほど値が大きい。</div>`;
     }
   }
-  if (i === 10) {
+  if (ATTN_LAYER !== null && i === ATTN_LAYER && activeAttn()) {
     const at = activeAttn();
-    d += `<div class="sec">自己注意の重み: 「${esc(at.qname)}」の中心のマス（白枠）が、400 マスのどこを見ているか</div><div class="tensors">`;
-    for (let h = 0; h < at.heads; h++) d += `<div class="tbox"><div class="t">head ${h} · softmax(q·k/√32)</div>${canv(`data-attn="${h}"`, 168)}</div>`;
+    d += `<div class="sec">自己注意の重み: 「${esc(at.qname)}」の中心のマス（白枠）が、${at.H * at.W} マスのどこを見ているか</div><div class="tensors">`;
+    for (let h = 0; h < at.heads; h++) d += `<div class="tbox"><div class="t">head ${h} · softmax(q·k/√d)</div>${canv(`data-attn="${h}"`, 168)}</div>`;
     d += `</div>`;
   }
-  if (i === 23) {
+  if (i === HEAD) {
     const lvs = activeLevels(), fCands = filteredCands(), fBoxes = filteredBoxes(), f = activeDfl();
     d += renderClassQuickBar(D, selCls);
     d += `<div class="sec">${cd ? `クラス ch ${cd.id}「${esc(cd.name)}」の確信度（sigmoid 後）· 解像度ごと（3 スケール共通基準）` : "クラス（80ch）の最大確信度（sigmoid 後）· 解像度ごと"}</div><div class="tensors">`;
@@ -428,10 +480,14 @@ function tensorsOf(i) {
     const listHtml = fBoxes.length
       ? fBoxes.slice(0, 12).map(b => `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}" title="${selCls === b.cls ? "クリックで全クラスに戻す" : "クリックでこのクラスに絞る"}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
         + (fBoxes.length > 12 ? `<div class="formula">ほか ${fBoxes.length - 12} 個</div>` : "")
-      : `<div class="formula">${cd ? `ch ${cd.id}「${esc(cd.name)}」は確信度 0.25 以上の検出なし（全 8400 マス中の最大確信度 ${fmtScore(cd.maxscore)}）。下の DFL は最大反応アンカーの予測。` : "確信度 0.25 以上の検出なし"}</div>`;
+      : `<div class="formula">${cd ? `ch ${cd.id}「${esc(cd.name)}」は確信度 0.25 以上の検出なし（全 8400 マス中の最大確信度 ${fmtScore(cd.maxscore)}）。下の図は最大反応アンカーの予測。` : "確信度 0.25 以上の検出なし"}</div>`;
     d += `<div class="det-list" style="flex:1;min-width:190px">${listHtml}</div></div>`;
-    d += `<div class="sec">DFL: 箱の 4 辺を 16 段階の確率分布で予測し、期待値を距離にする（${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3} のマス (${f.gx}, ${f.gy}) · stride ${f.stride}）</div>`;
-    d += `<div class="tensors"><div class="tbox dfl">${dflSVG(f)}</div><div class="tbox"><div class="t">期待値 × ${f.stride} = 中心からの距離</div>${canv(`id="fig-dfl"`, 180)}</div></div>`;
+    const boxHdr = f.probs
+      ? `DFL: 箱の 4 辺を ${REG_MAX} 段階の確率分布で予測し、期待値を距離にする（${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3} のマス (${f.gx}, ${f.gy}) · stride ${f.stride}）`
+      : `箱の直接回帰（DFL なし, reg_max=1）: 4 辺の距離を直接予測（${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3} のマス (${f.gx}, ${f.gy}) · stride ${f.stride}）`;
+    const figLbl = f.probs ? `期待値 × ${f.stride} = 中心からの距離` : `予測値 × ${f.stride} = 中心からの距離`;
+    d += `<div class="sec">${boxHdr}</div>`;
+    d += `<div class="tensors"><div class="tbox dfl">${dflSVG(f)}</div><div class="tbox"><div class="t">${figLbl}</div>${canv(`id="fig-dfl"`, 180)}</div></div>`;
   }
   if (i === -1) d += `<div class="sec">チャンネルごとの値</div><div class="tensors">${["R", "G", "B"].map((c, k) => `<div class="tbox"><div class="t">x[0, ${k}] (${c})</div>${canv(`data-rgb="${k}"`, 120)}</div>`).join("")}</div>`;
   return d;
@@ -463,7 +519,7 @@ function unitDetail(i, k) {
 function unitTensors(i, k) {
   const vs = UVALS[i] && UVALS[i][k], u = OPS[i].units[k], cd = clsData();
   let head = "";
-  if (i === 23 && CLS_UNITS[k]) {
+  if (i === HEAD && CLS_UNITS[k]) {
     const lvs = activeLevels();
     head += renderClassQuickBar(D, selCls);
     head += `<div class="sec">${cd ? `クラス ch ${cd.id}「${esc(cd.name)}」の確信度（sigmoid 後）` : "全 80 クラスの最大確信度（sigmoid 後）"}</div><div class="tensors">`;
@@ -476,7 +532,7 @@ function unitTensors(i, k) {
   if (!vs) return head;
   if (!D.sample) return head + `<div class="formula">層の途中の演算の値は、サンプル画像（${esc(SAMPLE.source)}）で計算したものだけを持っている。「サンプルに戻す」を押すと表示される。読み込んだ画像では層の出力（最後の演算）だけを計算する。</div>`;
   const names = u.lhs.split(", ");
-  let d = head + (cd && !(i === 23 && CLS_UNITS[k]) ? `<div class="formula">※ 層内の途中演算の値はクラス非依存の実際の出力テンソルです。「${esc(cd.name)}」別の寄与は L${i} 全体（または最後の演算）で確認できます。</div>` : "");
+  let d = head + (cd && !(i === HEAD && CLS_UNITS[k]) ? `<div class="formula">※ 層内の途中演算の値はクラス非依存の実際の出力テンソルです。「${esc(cd.name)}」別の寄与は L${i} 全体（または最後の演算）で確認できます。</div>` : "");
   vs.forEach((v, o) => {
     const shape = Array.isArray(u.out[0]) ? u.out[o] : u.out;
     d += `<div class="sec">${esc(names[o] || u.lhs)} ${tup(shape)} · ${esc(SAMPLE.source)} で実際に計算した値</div><div class="tensors">`;
@@ -501,7 +557,7 @@ async function fillValues() {
   };
   const ic = $("in-canvas");
   if (ic) {
-    if (showHeat && i >= 0 && i < 23) overlay(ic, layerMapSrc(i), 0.72).then(g => drawTarget(g, 1, 2, false));
+    if (showHeat && i >= 0 && i < HEAD) overlay(ic, layerMapSrc(i), 0.72).then(g => drawTarget(g, 1, 2, false));
     else overlay(ic, null).then(g => drawTarget(g, 1, 4, true));
   }
   for (const c of body.querySelectorAll("canvas[data-mean]")) colorized(layerMapSrc(+c.dataset.mean), c);
@@ -517,10 +573,12 @@ async function fillValues() {
     colorized(w === "m" ? (v.kind === "map" ? v.mean_img : v.img) : v.ch[+w].img, c);
   }
   for (const c of body.querySelectorAll("canvas[data-level]")) overlay(c, lvs[+c.dataset.level].heat, 0.72, 320);
-  const atMaps = attnMapsOf(at);
-  for (const c of body.querySelectorAll("canvas[data-attn]")) overlay(c, atMaps[+c.dataset.attn], 0.75, 320).then(g => {
-    const s = 320 / at.W; g.strokeStyle = "#fff"; g.lineWidth = 2.5; g.strokeRect(at.qx * s, at.qy * s, s, s);
-  });
+  if (at) {
+    const atMaps = attnMapsOf(at);
+    for (const c of body.querySelectorAll("canvas[data-attn]")) overlay(c, atMaps[+c.dataset.attn], 0.75, 320).then(g => {
+      const s = 320 / at.W; g.strokeStyle = "#fff"; g.lineWidth = 2.5; g.strokeRect(at.qx * s, at.qy * s, s, s);
+    });
+  }
   const fc = $("fig-cand"); if (fc) overlay(fc, null, 0, 320).then(g => { g.globalAlpha = 0.6; drawBoxes(g, fCands, D.names, 0.5, 1.5, false); g.globalAlpha = 1; });
   const ff = $("fig-final"); if (ff) overlay(ff, null, 0, 320).then(g => drawTarget(g, 0.5, 2, true));
   const fd = $("fig-dfl"); if (fd) drawDflFigure(fd, D.image, dfl);
@@ -540,7 +598,7 @@ function renderAll(body) {
   for (let i = 0; i < N; i++) {
     const [, C, H, W] = outShape(i);
     s += `<div class="card fam-${famOf(i)}${sel.layer === i ? " active" : ""}" data-l="${i}"><div class="h"><b>L${i}</b>${esc(NAME[i])}</div>`;
-    if (i < 23) s += `<canvas data-mean="${i}"></canvas><div class="s">${cd && !cd.layers[i].active ? "寄与なし · " : ""}${C}×${H}×${W}</div>`;
+    if (i < HEAD) s += `<canvas data-mean="${i}"></canvas><div class="s">${cd && !cd.layers[i].active ? "寄与なし · " : ""}${C}×${H}×${W}</div>`;
     else s += `<canvas data-final="1"></canvas><div class="s">(1,84,8400) → ${cd && !fBoxes.length ? `最大 ${fmtScore(cd.maxscore)}` : `${fBoxes.length} 個`}</div>`;
     s += `</div>`;
   }
@@ -672,7 +730,9 @@ addEventListener("keydown", e => {
 
 bindDivider($("divider"), "pane-left", "pane-right");
 bindDivider($("h-divider"), "pane-code", "pane-values");
-$("spec-pill").textContent = `24 層 (L0–L23) · ${fmt(D.total_params)} params · クリックで選択 / ダブルクリックで展開`;
+$("title-pill").textContent = `${META.title} 計算モデル`;
+$("model-nav").innerHTML = MODEL_LINKS.map(m => `<a href="${m.file}" class="${m.id === META.id ? "active" : ""}" title="${m.title} の可視化を開く">${m.label}</a>`).join("");
+$("spec-pill").textContent = `${N} 層 (L0–L${HEAD}) · ${fmt(D.total_params)} params · クリックで選択 / ダブルクリックで展開`;
 clsPicker.populate();
 badge();
 renderAllPanes();

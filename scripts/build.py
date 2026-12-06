@@ -1,5 +1,8 @@
-"""src/ と data/ を結合し、yolo11_viz.html と detect_head_viz.html を出力する。"""
-import pathlib
+"""src/ と data/ を結合し、各 YOLO モデルの *_viz.html と detect_head_viz.html を出力する。"""
+import pathlib, sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from common import MODELS
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
@@ -30,8 +33,8 @@ def build_page(out_name, title, page_dir, js_files, replacements):
     css = read(SHARED / "base.css") + "\n" + read(pdir / "style.css")
     html = read(pdir / "index.html")
     js = read(SHARED / "common.js") + "\n" + "\n".join(read(pdir / f) for f in js_files)
-    for token, data_file in replacements.items():
-        js = js.replace(token, read(DATA / data_file))
+    for token, data_path in replacements.items():
+        js = js.replace(token, read(data_path))
     full = wrap_html(title, css, html, js)
     out = ROOT / out_name
     out.write_text(full, encoding="utf-8")
@@ -39,18 +42,22 @@ def build_page(out_name, title, page_dir, js_files, replacements):
 
 
 if __name__ == "__main__":
-    build_page(
-        "yolo11_viz.html",
-        "YOLO11n 計算モデル — 層の図・PyTorch コード・実際の値",
-        "main",
-        ["app.js", "infer.js"],
-        {"/*__DATA__*/": "data.json", "/*__OPS__*/": "ops.json", "/*__UNITVALS__*/": "units.json"},
-    )
+    for cfg in MODELS.values():
+        ddir = ROOT / cfg["data_dir"]
+        if not (ddir / "data.json").exists():
+            continue
+        build_page(
+            cfg["out_html"],
+            f"{cfg['title']} 計算モデル — 層の図・PyTorch コード・実際の値",
+            "main",
+            ["app.js", "infer.js"],
+            {"/*__DATA__*/": ddir / "data.json", "/*__OPS__*/": ddir / "ops.json", "/*__UNITVALS__*/": ddir / "units.json"},
+        )
     if (DATA / "detect_data.json").exists():
         build_page(
             "detect_head_viz.html",
             "YOLO11n Detect Head — 各中間層の可視化",
             "detect",
             ["app.js"],
-            {"/*__DETECT_DATA__*/": "detect_data.json"},
+            {"/*__DETECT_DATA__*/": DATA / "detect_data.json"},
         )

@@ -97,7 +97,19 @@ function drawDflFigure(canvas, baseSrc, f) {
 }
 
 function dflSVG(f) {
-  const names = ["左", "上", "右", "下"], W = 150, H = 70; let s = "";
+  const names = ["左", "上", "右", "下"];
+  if (!f.probs) {
+    const W = 260, rowH = 28, mx = Math.max(1, ...f.expect.map(v => Math.abs(v)));
+    let s = "";
+    f.expect.forEach((v, k) => {
+      const y = 6 + k * rowH, bw = Math.max(2, Math.abs(v) / mx * (W - 110));
+      s += `<text x="0" y="${y + 13}">${names[k]}</text>`;
+      s += `<rect class="bar" x="22" y="${y + 3}" width="${bw.toFixed(1)}" height="12" rx="2" opacity="0.85"/>`;
+      s += `<text x="${28 + bw}" y="${y + 13}">${v.toFixed(2)} (${Math.round(v * f.stride)}px)</text>`;
+    });
+    return `<div class="t">4 辺の直接予測値（grid 単位 / px）</div><svg width="${W}" height="${6 + 4 * rowH}">${s}</svg>`;
+  }
+  const W = 150, H = 70; let s = "";
   f.probs.forEach((p, k) => {
     const ox = (k % 2) * (W + 18), oy = Math.floor(k / 2) * (H + 26), bw = W / 16, mx = Math.max(...p);
     s += `<text x="${ox}" y="${oy + 11}">${names[k]} · 期待値 ${f.expect[k].toFixed(2)}</text>`;

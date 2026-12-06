@@ -219,14 +219,19 @@ async function useFile(file) {
     setStatus(local ? "ファイルを直接開いた状態では推論できません。フォルダで uv run python -m http.server を実行し、http://localhost:8000/yolo11_viz.html を開いてください。" : `推論できませんでした: ${e.message || e}`, true);
   } finally { busy = false; }
 }
-$("upload").onclick = () => $("file").click();
-$("file").addEventListener("change", e => { useFile(e.target.files[0]); e.target.value = ""; });
-$("sample").onclick = () => { applyData(SAMPLE); setStatus(`サンプル（${SAMPLE.source}）に戻しました`); };
-setStatus("ドロップ・貼り付けも可");
-let dragDepth = 0;
-const appEl = $("app");
-appEl.addEventListener("dragenter", e => { e.preventDefault(); dragDepth++; $("input-card")?.classList.add("drop"); });
-appEl.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("input-card")?.classList.remove("drop"); } });
-appEl.addEventListener("dragover", e => e.preventDefault());
-appEl.addEventListener("drop", e => { e.preventDefault(); dragDepth = 0; $("input-card")?.classList.remove("drop"); useFile(e.dataTransfer.files[0]); });
-addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith("image/")); if (f) useFile(f); });
+if (SAMPLE.meta.canInfer) {
+  $("upload").onclick = () => $("file").click();
+  $("file").addEventListener("change", e => { useFile(e.target.files[0]); e.target.value = ""; });
+  $("sample").onclick = () => { applyData(SAMPLE); setStatus(`サンプル（${SAMPLE.source}）に戻しました`); };
+  setStatus("ドロップ・貼り付けも可");
+  let dragDepth = 0;
+  const appEl = $("app");
+  appEl.addEventListener("dragenter", e => { e.preventDefault(); dragDepth++; $("input-card")?.classList.add("drop"); });
+  appEl.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("input-card")?.classList.remove("drop"); } });
+  appEl.addEventListener("dragover", e => e.preventDefault());
+  appEl.addEventListener("drop", e => { e.preventDefault(); dragDepth = 0; $("input-card")?.classList.remove("drop"); useFile(e.dataTransfer.files[0]); });
+  addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith("image/")); if (f) useFile(f); });
+} else {
+  $("imgbar").hidden = true;
+  setStatus("");
+}

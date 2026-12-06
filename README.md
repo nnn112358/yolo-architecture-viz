@@ -1,6 +1,6 @@
-# YOLO11n 計算モデル
+# YOLO 計算モデル可視化（v8 / v9 / v10 / 11 / 26）
 
-YOLO11n（ultralytics）の計算を、層の図・PyTorch のコード・実際の値の 3 つの画面で対応付けて見るページです。
+Ultralytics YOLO（YOLOv8n / YOLOv9t / YOLOv10n / YOLO11n / YOLO26n）の計算を、層の図・PyTorch のコード・実際の値の 3 つの画面で対応付けて見るページです。左上のナビゲーション（`v8 | v9 | v10 | 11 | 26`）から各モデルを切り替えられます。
 
 - **左: 層の図**　L0〜L23 の 24 層を Backbone / FPN / PAN / Head の 4 列に並べる。点線は列をまたぐ合流（x4・x6・x10・x13 と Detect への入力）。各層の小さな画像はその層の出力（全クラス時は全チャンネルの |値| 平均、クラス選択時はそのクラスへの寄与）
 - **右上: PyTorch のコード**　`x2 = self.model[2](x1)` のように順伝播を層ごとに書き下したもの。各行に層の仕様と出力の形
@@ -28,10 +28,11 @@ uv run python -m http.server
 ```sh
 uv venv
 uv pip install ultralytics
-uv run python scripts/extract.py        # 中間データとクラス別寄与を data/data.json に書き出す（yolo11n.pt は自動ダウンロード）
-uv run python scripts/extract_detect.py # Detect Head の各中間層データを data/detect_data.json に書き出す
-uv run python scripts/trace_ops.py      # PyTorch 演算の対応表と各演算の出力を data/ops.json・data/units.json に保存
-uv run python scripts/build.py          # src/ と data/ を結合して yolo11_viz.html・detect_head_viz.html を出力
+uv run python scripts/extract.py                  # YOLO11n の中間データとクラス別寄与を data/data.json に書き出す
+uv run python scripts/extract.py --model yolo26   # 他モデルも指定可（yolo26 / yolov8 / yolov9 / yolov10）
+uv run python scripts/extract_detect.py           # Detect Head の各中間層データを data/detect_data.json に書き出す
+uv run python scripts/trace_ops.py                # PyTorch 演算の対応表と途中出力を data/ops.json・data/units.json に保存（--model 対応）
+uv run python scripts/build.py                    # src/ と data/ を結合して各モデルの *_viz.html・detect_head_viz.html を出力
 uv pip install onnx
 uv run python scripts/export_onnx.py    # ブラウザ推論用モデル yolo11n_viz.onnx を書き出す
 ```
@@ -41,8 +42,12 @@ uv run python scripts/export_onnx.py    # ブラウザ推論用モデル yolo11n
 ```
 .
 ├── index.html               # 公開ページの入口（yolo11_viz.html へリダイレクト）
-├── yolo11_viz.html          # 完成 HTML（モデル全体 L0–L23・ブラウザ推論あり）
-├── detect_head_viz.html     # 完成 HTML（Detect Head 各中間層専用ページ）
+├── yolo11_viz.html          # 完成 HTML（YOLO11n L0–L23・ブラウザ推論あり）
+├── yolo26_viz.html          # 完成 HTML（YOLO26n L0–L23・DFL なし直接回帰対応）
+├── yolov8_viz.html          # 完成 HTML（YOLOv8n L0–L22）
+├── yolov9_viz.html          # 完成 HTML（YOLOv9t L0–L22）
+├── yolov10_viz.html         # 完成 HTML（YOLOv10n L0–L23・PSA / SCDown / v10Detect）
+├── detect_head_viz.html     # 完成 HTML（YOLO11n Detect Head 各中間層専用ページ）
 ├── yolo11n_viz.onnx         # ブラウザ推論用 ONNX（全中間層・注意行列・生出力付き）
 ├── src/                     # フロントエンドのソース（build.py がインライン結合）
 │   ├── shared/              # 両ページ共通のスタイル・描画・80ch クラス選択（base.css / common.js）
@@ -56,10 +61,11 @@ uv run python scripts/export_onnx.py    # ブラウザ推論用モデル yolo11n
 │   ├── export_onnx.py       # ブラウザ推論用 ONNX を書き出す
 │   └── build.py             # src/ と data/ を結合して HTML を生成
 └── data/                    # 事前計算済みデータ（test.jpg）
-    ├── data.json
-    ├── detect_data.json
-    ├── ops.json
-    └── units.json
+    ├── data.json / ops.json / units.json / detect_data.json
+    ├── yolo26/              # YOLO26n 用データ
+    ├── yolov8/              # YOLOv8n 用データ
+    ├── yolov9/              # YOLOv9t 用データ
+    └── yolov10/             # YOLOv10n 用データ
 ```
 
 モデルと画像は [Ultralytics](https://github.com/ultralytics/ultralytics)（AGPL-3.0）のものです。

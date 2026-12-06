@@ -6,21 +6,30 @@
 - Conv2d → BatchNorm2d → SiLU の 3 つ組は、ultralytics の Conv モジュール 1 個としてまとめる
 - まとめた単位ごとに、実際の引数で書いた PyTorch の 1 行（t3 = F.silu(...)）を作る
 """
-import base64, json, linecache, os, pathlib, re, sys
+import argparse, base64, json, linecache, os, pathlib, re, sys
 import cv2, numpy as np, torch
 import ultralytics
 from torch.overrides import TorchFunctionMode
 from ultralytics.nn.modules import block as blk
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from common import load_model_and_sample
+from common import MODELS, REPO_ROOT, load_model_and_sample
 
-OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "data/ops.json")
-OUT_VALS = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "data/units.json")  # 各ユニットの実際の出力（bus.jpg）
+ap = argparse.ArgumentParser()
+ap.add_argument("out", nargs="?", default=None)
+ap.add_argument("out_vals", nargs="?", default=None)
+ap.add_argument("--model", choices=list(MODELS.keys()), default="yolo11")
+args = ap.parse_args()
+
+cfg = MODELS[args.model]
+ddir = REPO_ROOT / cfg["data_dir"]
+OUT = pathlib.Path(args.out) if args.out else (ddir / "ops.json")
+OUT_VALS = pathlib.Path(args.out_vals) if args.out_vals else (ddir / "units.json")
 OUT.parent.mkdir(parents=True, exist_ok=True)
 OUT_VALS.parent.mkdir(parents=True, exist_ok=True)
 ROOT = os.path.dirname(ultralytics.__file__)
-model, _, _, X, _ = load_model_and_sample()
+model, _, _, X, _ = load_model_and_sample(cfg["weights"])
+HEAD_IDX = len(model.model) - 1
 
 stack = []
 names = {m: n for n, m in model.named_modules()}
@@ -210,14 +219,23 @@ for L, units in layers.items():
 def spec(i, m):
     t = type(m).__name__
     if t == "Conv": c = m.conv; return f"Conv({c.in_channels}→{c.out_channels}, k={c.kernel_size[0]}, s={c.stride[0]})"
+    if t == "SCDown": return f"SCDown({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, k={m.cv2.conv.kernel_size[0]}, s={m.cv2.conv.stride[0]})"
+    if t == "AConv": c = m.cv1.conv; return f"AConv({c.in_channels}→{c.out_channels}, k={c.kernel_size[0]}, s={c.stride[0]})"
+    if t == "C2f": return f"C2f({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, n={len(m.m)})"
+    if t == "C2fCIB": return f"C2fCIB({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, n={len(m.m)})"
     if t == "C3k2":
         c3k = isinstance(m.m[0], blk.C3k); c2 = m.cv2.conv.out_channels
         return f"C3k2({m.cv1.conv.in_channels}→{c2}, n={len(m.m)}, c3k={c3k}, e={m.c / c2:g})"
+    if t == "ELAN1": return f"ELAN1({m.cv1.conv.in_channels}→{m.cv4.conv.out_channels})"
+    if t == "RepNCSPELAN4": return f"RepNCSPELAN4({m.cv1.conv.in_channels}→{m.cv4.conv.out_channels})"
     if t == "SPPF": return f"SPPF({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, k={m.m.kernel_size})"
+    if t == "SPPELAN": return f"SPPELAN({m.cv1.conv.in_channels}→{m.cv5.conv.out_channels})"
     if t == "C2PSA": return f"C2PSA({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, n={len(m.m)})"
+    if t == "PSA": return f"PSA({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels})"
     if t == "Upsample": return f"nn.Upsample(scale_factor={m.scale_factor:g}, mode='{m.mode}')"
     if t == "Concat": return f"Concat(dim={m.d})"
-    if t == "Detect": return f"Detect(nc={m.nc}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}), reg_max={m.reg_max})"
+    if t in ("Detect", "v10Detect"):
+        return f"{t}(nc={m.nc}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}), reg_max={m.reg_max})"
     return t
 
 # ---------- 各ユニットの実際の出力を小さな画像にする ----------
@@ -247,7 +265,7 @@ for L, units in sorted(layers.items()):
     vals[str(L)] = []
     for u in units:
         ts = u.pop("_t")
-        if u["u"] == len(units) - 1 and L < 23: vals[str(L)].append(None); continue  # 層の出力は data.json の側にある
+        if u["u"] == len(units) - 1 and L < HEAD_IDX: vals[str(L)].append(None); continue  # 層の出力は data.json の側にある
         vals[str(L)].append([visual(t) for t in ts[:3]])
 json.dump(vals, open(OUT_VALS, "w"), separators=(",", ":"))
 print(OUT_VALS, os.path.getsize(OUT_VALS) // 1024, "KB")
@@ -258,7 +276,4 @@ for L, units in sorted(layers.items()):
     res[str(L)] = dict(spec=spec(L, m), f=m.f, type=type(m).__name__, units=units)
 json.dump(res, open(OUT, "w"), ensure_ascii=False, separators=(",", ":"))
 total = sum(u["params"] for us in layers.values() for u in us)
-print(OUT, os.path.getsize(OUT) // 1024, "KB ·", len(ops), "ops ·", sum(len(v) for v in layers.values()), "units · params", total, "/", sum(p.numel() for p in model.parameters()))
-for L in (2, 9, 10, 23):
-    print(f"--- L{L}", res[str(L)]["spec"])
-    for u in layers[L]: print(f"  {u['lhs']} = {u['rhs']}   # {u['cmt']}")
+print(cfg["title"], "->", OUT, OUT.stat().st_size // 1024, "KB ·", len(ops), "ops ·", sum(len(v) for v in layers.values()), "units · params", total, "/", sum(p.numel() for p in model.parameters()))

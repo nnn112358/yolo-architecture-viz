@@ -1,24 +1,48 @@
-"""YOLO11n を bus.jpg で実際に動かし、可視化に使う中間データを data/data.json に書き出す。"""
-import json, pathlib, sys
+"""YOLO モデル（yolo11 / yolo26 / yolov8 / yolov9 / yolov10）を test.jpg で実行し、可視化データを書き出す。
+
+使い方:
+  python scripts/extract.py                  # yolo11 → data/data.json
+  python scripts/extract.py --model yolov8   # yolov8 → data/yolov8/data.json
+"""
+import argparse, json, pathlib, sys
 import numpy as np, torch, ultralytics
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from common import decode_detections, jpg, load_model_and_sample, png_cam, png_gray, run_layers
+from common import MODELS, REPO_ROOT, decode_detections, jpg, load_model_and_sample, png_cam, png_gray, run_layers
 
-OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "data/data.json")
+ap = argparse.ArgumentParser()
+ap.add_argument("out", nargs="?", default=None)
+ap.add_argument("--model", choices=list(MODELS.keys()), default="yolo11")
+args = ap.parse_args()
+
+cfg = MODELS[args.model]
+OUT = pathlib.Path(args.out) if args.out else (REPO_ROOT / cfg["data_dir"] / "data.json")
 OUT.parent.mkdir(parents=True, exist_ok=True)
-model, img0, img, x, src_name = load_model_and_sample()
-names = model.names
 
-# C2PSA の注意重みを捕まえる
+model, img0, img, x, src_name = load_model_and_sample(cfg["weights"])
+names = model.names
+det = model.model[-1]
+n_layers = len(model.model)
+head_idx = n_layers - 1
+attn_layer = cfg["attn_layer"]
+
+# 注意重み（C2PSA / PSA がある場合のみ対象層から捕まえる）
 attn_store = {}
 def attn_hook(mod, inp, out):
-    t = inp[0]; B, C, H, W = t.shape; N = H * W
+    t = inp[0]; B, C, H, W = t.shape; N_tok = H * W
     qkv = mod.qkv(t)
-    q, k, v = qkv.view(B, mod.num_heads, mod.key_dim * 2 + mod.head_dim, N).split([mod.key_dim, mod.key_dim, mod.head_dim], dim=2)
-    attn_store["attn"] = ((q * mod.scale).transpose(-2, -1) @ k).softmax(-1)[0].detach()  # heads,N,N
+    q, k, v = qkv.view(B, mod.num_heads, mod.key_dim * 2 + mod.head_dim, N_tok).split(
+        [mod.key_dim, mod.key_dim, mod.head_dim], dim=2
+    )
+    attn_store["attn"] = ((q * mod.scale).transpose(-2, -1) @ k).softmax(-1)[0].detach()
     attn_store["hw"] = (H, W)
-attn_hooks = [mm.register_forward_hook(attn_hook) for mm in model.modules() if type(mm).__name__ == "Attention"]
+
+attn_hooks = []
+if attn_layer is not None:
+    for mm in model.model[attn_layer].modules():
+        if type(mm).__name__ == "Attention":
+            attn_hooks.append(mm.register_forward_hook(attn_hook))
+            break
 
 layers = []
 with torch.no_grad():
@@ -27,39 +51,59 @@ with torch.no_grad():
         a = t[0].numpy(); C, H, W = a.shape
         std = a.reshape(C, -1).std(1); top = np.argsort(-std)[:8]
         ch_pool = {str(int(c)): png_gray(a[int(c)], min(H, 80)) for c in top}
-        layers.append(dict(i=m.i, f=m.f, type=m.type.split(".")[-1], C=C, H=H, W=W,
-                           params=int(sum(p.numel() for p in m.parameters())),
-                           mean=png_gray(np.abs(a).mean(0), min(H, 128)),
-                           ch=[dict(idx=int(c)) for c in top], chPool=ch_pool))
-    det = model.model[-1]
+        layers.append(dict(
+            i=m.i, f=m.f, type=m.type.split(".")[-1], C=C, H=H, W=W,
+            params=int(sum(p.numel() for p in m.parameters())),
+            mean=png_gray(np.abs(a).mean(0), min(H, 128)),
+            ch=[dict(idx=int(c)) for c in top], chPool=ch_pool,
+        ))
     feats = [ys[j] for j in det.f]
     levels = []
     for li, f in enumerate(feats):
         box = det.cv2[li](f)[0]; cls = det.cv3[li](f)[0]
         sc = cls.sigmoid(); mx, _ = sc.max(0)
-        levels.append(dict(stride=int(det.stride[li]), H=f.shape[2], W=f.shape[3], C=f.shape[1],
-                           heat=png_gray(mx.numpy() ** 0.5, f.shape[2]), maxscore=float(mx.max()),
-                           _box=box, _sc=sc))
+        levels.append(dict(
+            stride=int(det.stride[li]), H=f.shape[2], W=f.shape[3], C=f.shape[1],
+            heat=png_gray(mx.numpy() ** 0.5, f.shape[2]), maxscore=float(mx.max()),
+            _box=box, _sc=sc,
+        ))
     pred, scores, cls_max, cands, boxes, class_order = decode_detections(model(x), names)
 
-for h in attn_hooks: h.remove()
-offs = [0]; [offs.append(offs[-1] + l["H"] * l["W"]) for l in levels]
-A_attn = attn_store["attn"]; AH, AW = attn_store["hw"]
-attn_pool = {}
+for h in attn_hooks:
+    h.remove()
+
+offs = [0]
+for l in levels:
+    offs.append(offs[-1] + l["H"] * l["W"])
+
+reg_max = int(getattr(det, "reg_max", 16))
 
 
 def make_dfl(cls_i):
     anchor = int(torch.argmax(scores[cls_i]))
     lv = max(i for i in range(3) if anchor >= offs[i]); local = anchor - offs[lv]
     L = levels[lv]; gy, gx = divmod(local, L["W"])
-    dist = L["_box"][:, gy, gx].view(4, 16).softmax(1)
-    return dict(level=lv, stride=L["stride"], gx=gx, gy=gy, anchor=anchor, cls=names[cls_i],
-                score=round(float(scores[cls_i, anchor]), 5),
-                probs=[[round(float(p), 4) for p in r] for r in dist],
-                expect=[round(float((r * torch.arange(16)).sum()), 3) for r in dist])
+    if reg_max > 1:
+        dist = L["_box"][:, gy, gx].view(4, reg_max).softmax(1)
+        probs = [[round(float(p), 4) for p in r] for r in dist]
+        expect = [round(float((r * torch.arange(reg_max)).sum()), 3) for r in dist]
+    else:
+        probs = None
+        expect = [round(float(v), 3) for v in L["_box"][:, gy, gx]]
+    return dict(
+        level=lv, stride=L["stride"], gx=gx, gy=gy, anchor=anchor, cls=names[cls_i],
+        score=round(float(scores[cls_i, anchor]), 5), probs=probs, expect=expect,
+    )
+
+
+attn_pool = {} if "attn" in attn_store else None
+A_attn = attn_store.get("attn")
+AH, AW = attn_store.get("hw", (0, 0))
 
 
 def make_attn(cls_i, dfl_info):
+    if A_attn is None:
+        return None
     cls_boxes = [b for b in boxes if b["cls"] == cls_i]
     if cls_boxes:
         cx = (cls_boxes[0]["xyxy"][0] + cls_boxes[0]["xyxy"][2]) / 2
@@ -76,9 +120,9 @@ def make_attn(cls_i, dfl_info):
     return dict(qname=names[cls_i], H=AH, W=AW, heads=A_attn.shape[0], qx=qx, qy=qy)
 
 
-best = boxes[0]
-dfl = make_dfl(best["cls"])
-attn = make_attn(best["cls"], dfl)
+best_cls = boxes[0]["cls"] if boxes else class_order[0]
+dfl = make_dfl(best_cls)
+attn = make_attn(best_cls, dfl)
 
 classes = {}
 for rank, cid in enumerate(class_order):
@@ -114,7 +158,8 @@ for rank, cid in enumerate(class_order):
             ch_list = []
             for c in np.argsort(-imp)[:8]:
                 c = int(c)
-                if float(imp[c]) <= 1e-12: continue
+                if float(imp[c]) <= 1e-12:
+                    continue
                 if rank < 10 and str(c) not in layers[li]["chPool"]:
                     layers[li]["chPool"][str(c)] = png_gray(A_t[c].numpy(), min(H, 80))
                 ch_list.append(dict(idx=c, share=round(float(imp[c] / tot), 3)))
@@ -124,9 +169,11 @@ for rank, cid in enumerate(class_order):
 
     cls_max_v = float(cls_max[cid])
     scale_hi = max(cls_max_v, 1e-5)
-    cls_levels = [dict(stride=L["stride"], H=L["H"], W=L["W"], C=L["C"],
-                       heat=png_cam(L["_sc"][cid].numpy(), L["H"], hi=scale_hi), maxscore=float(L["_sc"][cid].max()))
-                  for L in levels]
+    cls_levels = [dict(
+        stride=L["stride"], H=L["H"], W=L["W"], C=L["C"],
+        heat=png_cam(L["_sc"][cid].numpy(), L["H"], hi=scale_hi),
+        maxscore=float(L["_sc"][cid].max()),
+    ) for L in levels]
     cls_dfl = make_dfl(cid)
     cls_attn = make_attn(cid, cls_dfl)
     classes[str(cid)] = dict(
@@ -136,14 +183,25 @@ for rank, cid in enumerate(class_order):
         layers=cls_layers, levels=cls_levels, dfl=cls_dfl, attn=cls_attn,
     )
 
-for l in levels: l.pop("_box"); l.pop("_sc")
+for l in levels:
+    l.pop("_box"); l.pop("_sc")
+
+meta = dict(
+    id=cfg["id"], title=cfg["title"], weights=cfg["weights"],
+    n=n_layers, headIdx=head_idx, regMax=reg_max,
+    attnLayer=attn_layer if A_attn is not None else None,
+    canInfer=cfg["can_infer"],
+    cols=cfg["cols"], colOf=cfg["col_of"], rowOf=cfg["row_of"],
+    names=cfg["names"], roles=cfg["roles"],
+)
 
 data = dict(
-    sample=True, source=src_name, orig=[img0.shape[1], img0.shape[0]], version=ultralytics.__version__,
-    total_params=int(sum(p.numel() for p in model.parameters())), image=jpg(img),
-    names={int(k): v for k, v in names.items()}, layers=layers, levels=levels,
-    candidates=len(cands), cands=cands, boxes=boxes, dfl=dfl, attn=attn, attnPool=attn_pool,
-    out_shape=list(pred.shape), classOrder=class_order, classes=classes,
+    meta=meta, sample=True, source=src_name, orig=[img0.shape[1], img0.shape[0]],
+    version=ultralytics.__version__, total_params=int(sum(p.numel() for p in model.parameters())),
+    image=jpg(img), names={int(k): v for k, v in names.items()},
+    layers=layers, levels=levels, candidates=len(cands), cands=cands, boxes=boxes,
+    dfl=dfl, attn=attn, attnPool=attn_pool, out_shape=list(pred.shape),
+    classOrder=class_order, classes=classes,
 )
 json.dump(data, open(OUT, "w"), separators=(",", ":"))
-print(OUT, OUT.stat().st_size // 1024, "KB", "cand", len(cands), "boxes", len(boxes), "classes", len(class_order))
+print(cfg["title"], "->", OUT, OUT.stat().st_size // 1024, "KB", "cand", len(cands), "boxes", len(boxes), "classes", len(class_order))
