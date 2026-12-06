@@ -1,0 +1,532 @@
+"""YOLO11n-seg の Segment Head（self.model[23]）の全中間層を抽出し、data/segment_head_data.json に書き出す。
+
+各スケール（P3/8, P4/16, P5/32）について:
+  - 入力: x16 / x19 / x22
+  - Box 枝 (cv2): cv2.0 (Conv 3x3) → cv2.1 (Conv 3x3) → cv2.2 (Conv2d 1x1, 64ch) → DFL (4辺距離)
+  - Class 枝 (cv3): cv3.0.0 (DWConv) → cv3.0.1 (PWConv) → cv3.1.0 (DWConv) → cv3.1.1 (PWConv) → cv3.2 (80ch ロジット) → Sigmoid (80ch)
+  - Mask 係数枝 (cv4): cv4.0 (Conv 3x3, 32ch) → cv4.1 (Conv 3x3, 32ch) → cv4.2 (Conv2d 1x1, 32ch マスク係数)
+  - ProtoNet (proto, P3 x16 共有): proto.cv1 (80×80) → proto.upsample (ConvTranspose2d 2×2 → 160×160) → proto.cv2 (160×160) → proto.cv3 (32ch ベースマスク 160×160)
+  - 全 80 クラスのロジット / Sigmoid / cv2・cv3・cv4・proto 内 HiResCAM / DFL / インスタンスマスク合成
+"""
+import json, pathlib, sys
+import cv2, numpy as np, torch, ultralytics
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from common import REPO_ROOT, b64, decode_detections, jpg, load_model_and_sample, png_cam, png_gray, run_layers
+
+OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else (REPO_ROOT / "data" / "segment_head_data.json"))
+OUT.parent.mkdir(parents=True, exist_ok=True)
+
+model, img0, img, x, src_name = load_model_and_sample("yolo11n-seg.pt")
+names = model.names
+det = model.model[-1]
+nc = int(det.nc)
+nm = int(det.nm)
+
+
+def r4(v):
+    return float(f"{float(v):.4g}")
+
+
+def stats_of(a):
+    a = np.asarray(a, np.float32)
+    h, e = np.histogram(a, 24)
+    return dict(min=r4(a.min()), max=r4(a.max()), mean=r4(a.mean()), std=r4(a.std()),
+                hist=h.tolist(), range=[r4(e[0]), r4(e[-1])])
+
+
+def nparams(m):
+    return int(sum(p.numel() for p in m.parameters()))
+
+
+def pack_stage(sid, branch, title, op, path, code, desc, tensor, params, mean_mode="abs"):
+    a = tensor[0].numpy() if tensor.ndim == 4 else tensor.numpy()
+    C, H, W = a.shape[0], a.shape[1], a.shape[2]
+    std = a.reshape(C, -1).std(1)
+    top = np.argsort(-std)[:min(8, C)]
+    ch_pool = {str(int(c)): png_gray(a[int(c)], min(H, 80)) for c in top}
+    if mean_mode == "max_sqrt":
+        m_img = png_gray(a.max(0) ** 0.5, min(H, 96))
+    elif mean_mode == "mean_raw":
+        m_img = png_gray(a.mean(0), min(H, 96))
+    else:
+        m_img = png_gray(np.abs(a).mean(0), min(H, 96))
+    return dict(
+        id=sid, branch=branch, title=title, op=op, path=path, code=code, desc=desc,
+        C=int(C), H=int(H), W=int(W), params=int(params),
+        mean=m_img, ch=[dict(idx=int(c)) for c in top], chPool=ch_pool,
+        stats=stats_of(a),
+    )
+
+
+with torch.no_grad():
+    ys = run_layers(model, x)
+    feats = [ys[j].detach() for j in det.f]
+    raw_out = model(x)
+    proto_t = raw_out[0][1]
+    pred, scores, cls_max, cands, boxes, class_order = decode_detections(raw_out, names, nc=nc, keep_extra=True)
+
+    # ProtoNet の全 4 中間層 (P3 x16 共有)
+    pr = det.proto
+    p_cv1 = pr.cv1(feats[0])
+    p_up = pr.upsample(p_cv1)
+    p_cv2 = pr.cv2(p_up)
+    p_cv3 = pr.cv3(p_cv2)  # (1, 32, 160, 160)
+
+    proto_np = p_cv3[0].numpy()
+    PH, PW = proto_np.shape[1], proto_np.shape[2]
+    for b in boxes:
+        mc = np.asarray(b.pop("_extra"), np.float32)
+        logits = np.tensordot(mc, proto_np, axes=([0], [0]))
+        prob = 1.0 / (1.0 + np.exp(-np.clip(logits, -20, 20)))
+        x1, y1, x2, y2 = [v * PW / 640.0 for v in b["xyxy"]]
+        yy, xx = np.ogrid[:PH, :PW]
+        crop = (xx >= x1) & (xx <= x2) & (yy >= y1) & (yy <= y2)
+        mask_u8 = ((prob > 0.5) & crop).astype(np.uint8) * 255
+        b["mask"] = b64(cv2.imencode(".png", mask_u8)[1].tobytes(), "image/png")
+        b["mc"] = [round(float(v), 3) for v in mc]
+
+    proto_stages = {
+        "proto_cv1": pack_stage(
+            "proto_cv1", "proto", "proto.cv1 · Conv 3×3", "Conv(64→64, k=3, s=1)",
+            "model.23.proto.cv1", "p0 = F.silu(F.batch_norm(F.conv2d(x16, proto.cv1.conv.weight, padding=1), proto.cv1.bn))",
+            "ProtoNet の 1 段目（全スケール共有・入力は常に高解像度の P3 = x16）。80×80 の空間特徴をマスク生成向けに整える。",
+            p_cv1, nparams(pr.cv1),
+        ),
+        "proto_up": pack_stage(
+            "proto_up", "proto", "proto.up · ConvT 2×2", "ConvTranspose2d(64→64, k=2, s=2)",
+            "model.23.proto.upsample", "p1 = F.conv_transpose2d(p0, proto.upsample.weight, proto.upsample.bias, stride=2)",
+            "学習可能な転置畳み込み（ConvTranspose2d）で解像度を 80×80 → 160×160（2 倍）へ引き上げ、細かい輪郭を表現できるようにする。",
+            p_up, nparams(pr.upsample),
+        ),
+        "proto_cv2": pack_stage(
+            "proto_cv2", "proto", "proto.cv2 · Conv 3×3", "Conv(64→64, k=3, s=1)",
+            "model.23.proto.cv2", "p2 = F.silu(F.batch_norm(F.conv2d(p1, proto.cv2.conv.weight, padding=1), proto.cv2.bn))",
+            "160×160 解像度での 3×3 畳み込み。転置畳み込みの格子アーティファクトを滑らかにし、物体境界に沿った空間特徴を作る。",
+            p_cv2, nparams(pr.cv2),
+        ),
+        "proto_cv3": pack_stage(
+            "proto_cv3", "proto", "proto.cv3 · 32 マスク", "Conv(64→32, k=1, s=1)",
+            "model.23.proto.cv3", "protos = F.silu(F.batch_norm(F.conv2d(p2, proto.cv3.conv.weight), proto.cv3.bn))  # (1,32,160,160)",
+            "ProtoNet の最終出力。画像全体に対して 32 枚のベースマスク（Prototype Masks, 160×160）を生成する。各検出物体の 32ch マスク係数と線形結合して個別マスクを作る。",
+            p_cv3, nparams(pr.cv3),
+        ),
+    }
+
+    seg_data = dict(
+        nm=nm, H=PH, W=PW,
+        protos=[dict(idx=k, img=png_gray(proto_np[k], 64)) for k in range(nm)],
+    )
+
+IN_NAMES = ["x16", "x19", "x22"]
+SCALE_ROLES = ["小さい物体用", "中くらいの物体用", "大きい物体用"]
+STAGE_ORDER = [
+    "in",
+    "cv2_0", "cv2_1", "cv2_2", "dfl",
+    "cv3_0_0", "cv3_0_1", "cv3_1_0", "cv3_1_1", "cv3_2", "sig",
+    "cv4_0", "cv4_1", "cv4_2",
+    "proto_cv1", "proto_up", "proto_cv2", "proto_cv3",
+]
+
+scales_data = []
+box_raw_list, cls_raw_list, cls_sig_list, mc_raw_list = [], [], [], []
+proto_params = int(nparams(det.proto))
+
+with torch.no_grad():
+    for s, f in enumerate(feats):
+        stride = int(det.stride[s])
+        C_in, H, W = f.shape[1], f.shape[2], f.shape[3]
+        cv2_m, cv3_m, cv4_m = det.cv2[s], det.cv3[s], det.cv4[s]
+
+        b0 = cv2_m[0](f)
+        b1 = cv2_m[1](b0)
+        b2 = cv2_m[2](b1)
+        dfl_prob = b2[0].view(4, 16, H, W).softmax(dim=1)
+        bins = torch.arange(16, dtype=torch.float32).view(1, 16, 1, 1)
+        dfl_exp = (dfl_prob * bins).sum(dim=1)
+
+        c00 = cv3_m[0][0](f)
+        c01 = cv3_m[0][1](c00)
+        c10 = cv3_m[1][0](c01)
+        c11 = cv3_m[1][1](c10)
+        c2 = cv3_m[2](c11)
+        csig = c2.sigmoid()
+
+        m0 = cv4_m[0](f)
+        m1 = cv4_m[1](m0)
+        m2 = cv4_m[2](m1)
+
+        box_raw_list.append(b2[0])
+        cls_raw_list.append(c2[0])
+        cls_sig_list.append(csig[0])
+        mc_raw_list.append(m2[0])
+
+        stages = {
+            "in": pack_stage(
+                "in", "in", f"入力 {IN_NAMES[s]} (P{s+3}/{stride})", f"PAN 出力 · {C_in}ch",
+                f"model.{det.f[s]}", f"{IN_NAMES[s]}  # Segment Head への入力 (1,{C_in},{H},{W})",
+                f"Neck (PAN) の L{det.f[s]} から受け取る {SCALE_ROLES[s]}の特徴マップ。Box 枝（cv2.{s}）・Class 枝（cv3.{s}）・Mask 係数枝（cv4.{s}）の 3 本に分岐する"
+                + ("（さらに P3=x16 は全スケール共有の ProtoNet にも入力される）。" if s == 0 else "（ProtoNet は P3=x16 から共有生成）。"),
+                f, 0,
+            ),
+            "cv2_0": pack_stage(
+                "cv2_0", "box", "cv2.0 · Conv 3×3", f"Conv({C_in}→64, k=3, s=1)",
+                f"model.23.cv2.{s}.0", f"b0 = F.silu(F.batch_norm(F.conv2d({IN_NAMES[s]}, cv2.{s}.0.conv.weight, padding=1), cv2.{s}.0.bn))",
+                f"Box 回帰枝の 1 段目。3×3 畳み込みで {C_in}ch から 64ch へ変換し、物体の輪郭・境界位置を捉える特徴を作る。",
+                b0, nparams(cv2_m[0]),
+            ),
+            "cv2_1": pack_stage(
+                "cv2_1", "box", "cv2.1 · Conv 3×3", "Conv(64→64, k=3, s=1)",
+                f"model.23.cv2.{s}.1", f"b1 = F.silu(F.batch_norm(F.conv2d(b0, cv2.{s}.1.conv.weight, padding=1), cv2.{s}.1.bn))",
+                "Box 回帰枝の 2 段目。受容野を広げながら 4 辺の距離予測に向けた空間特徴を洗練する。",
+                b1, nparams(cv2_m[1]),
+            ),
+            "cv2_2": pack_stage(
+                "cv2_2", "box", "cv2.2 · Conv2d 1×1", "Conv2d(64→64, k=1, bias=True)",
+                f"model.23.cv2.{s}.2", f"b2 = F.conv2d(b1, cv2.{s}.2.weight, cv2.{s}.2.bias)",
+                "Box 回帰枝の最終 1×1 畳み込み（BN・SiLU なし）。各マスで「4 辺 × 16 段階の分布（DFL）= 64ch」の生ロジットを出力する。",
+                b2, nparams(cv2_m[2]),
+            ),
+            "dfl": pack_stage(
+                "dfl", "box", "DFL · 4辺の距離", "softmax(16) → 期待値 (4ch)",
+                "model.23.dfl", "dist = (b2.view(1,4,16,-1).softmax(2) * arange(16)).sum(2)  # 左・上・右・下",
+                f"64ch を 4×16 に並べて softmax を取り、0〜15 の期待値で各マス中心から 4 辺までの距離（×{stride} でピクセル）に変換する。インスタンスマスクの切り抜き範囲にも使う。",
+                dfl_exp, nparams(det.dfl), mean_mode="mean_raw",
+            ),
+            "cv3_0_0": pack_stage(
+                "cv3_0_0", "cls", "cv3.0.0 · DWConv 3×3", f"DWConv({C_in}→{C_in}, k=3, g={C_in})",
+                f"model.23.cv3.{s}.0.0", f"c0 = F.silu(F.batch_norm(F.conv2d({IN_NAMES[s]}, cv3.{s}.0.0.conv.weight, padding=1, groups={C_in}), cv3.{s}.0.0.bn))",
+                f"Depthwise 分離畳み込みの 1 段目（空間方向）。{C_in} チャンネルごとに独立した 3×3 フィルタを掛ける。",
+                c00, nparams(cv3_m[0][0]),
+            ),
+            "cv3_0_1": pack_stage(
+                "cv3_0_1", "cls", "cv3.0.1 · PWConv 1×1", f"Conv({C_in}→80, k=1, s=1)",
+                f"model.23.cv3.{s}.0.1", f"c1 = F.silu(F.batch_norm(F.conv2d(c0, cv3.{s}.0.1.conv.weight), cv3.{s}.0.1.bn))",
+                f"Depthwise 分離畳み込みの 1 段目（Pointwise 1×1）。{C_in}ch の情報を混合して 80ch に変換する。",
+                c01, nparams(cv3_m[0][1]),
+            ),
+            "cv3_1_0": pack_stage(
+                "cv3_1_0", "cls", "cv3.1.0 · DWConv 3×3", "DWConv(80→80, k=3, g=80)",
+                f"model.23.cv3.{s}.1.0", f"c2 = F.silu(F.batch_norm(F.conv2d(c1, cv3.{s}.1.0.conv.weight, padding=1, groups=80), cv3.{s}.1.0.bn))",
+                "Depthwise 分離畳み込みの 2 段目（空間方向）。80 チャンネルそれぞれに 3×3 フィルタを掛ける。",
+                c10, nparams(cv3_m[1][0]),
+            ),
+            "cv3_1_1": pack_stage(
+                "cv3_1_1", "cls", "cv3.1.1 · PWConv 1×1", "Conv(80→80, k=1, s=1)",
+                f"model.23.cv3.{s}.1.1", f"c3 = F.silu(F.batch_norm(F.conv2d(c2, cv3.{s}.1.1.conv.weight), cv3.{s}.1.1.bn))",
+                "Depthwise 分離畳み込みの 2 段目（Pointwise 1×1）。最終分類の直前特徴を作る。",
+                c11, nparams(cv3_m[1][1]),
+            ),
+            "cv3_2": pack_stage(
+                "cv3_2", "cls", "cv3.2 · Conv2d 1×1", "Conv2d(80→80, k=1, bias=True)",
+                f"model.23.cv3.{s}.2", f"logits = F.conv2d(c3, cv3.{s}.2.weight, cv3.{s}.2.bias)",
+                "Class 枝の最終 1×1 畳み込み（BN・SiLU なし）。COCO 80 クラスの生ロジットを出力する。",
+                c2, nparams(cv3_m[2]), mean_mode="mean_raw",
+            ),
+            "sig": pack_stage(
+                "sig", "cls", "Sigmoid · 80ch 確信度", "torch.sigmoid(logits) → 80ch",
+                "model.23 (post)", "probs = logits.sigmoid()  # 各クラス 0〜1 の確信度",
+                "生ロジットに Sigmoid を適用して 0〜1 のクラス確信度に変換する。",
+                csig, 0, mean_mode="max_sqrt",
+            ),
+            "cv4_0": pack_stage(
+                "cv4_0", "mask", "cv4.0 · Conv 3×3", f"Conv({C_in}→{nm}, k=3, s=1)",
+                f"model.23.cv4.{s}.0", f"m0 = F.silu(F.batch_norm(F.conv2d({IN_NAMES[s]}, cv4.{s}.0.conv.weight, padding=1), cv4.{s}.0.bn))",
+                f"Mask 係数枝の 1 段目。3×3 畳み込みで {C_in}ch から {nm}ch へ変換し、各物体が 32 枚のベースマスクをどう組み合わせるかの手がかりを作る。",
+                m0, nparams(cv4_m[0]),
+            ),
+            "cv4_1": pack_stage(
+                "cv4_1", "mask", "cv4.1 · Conv 3×3", f"Conv({nm}→{nm}, k=3, s=1)",
+                f"model.23.cv4.{s}.1", f"m1 = F.silu(F.batch_norm(F.conv2d(m0, cv4.{s}.1.conv.weight, padding=1), cv4.{s}.1.bn))",
+                f"Mask 係数枝の 2 段目。{nm}ch の空間特徴を洗練し、重なり合う物体同士を区別する係数表現を作る。",
+                m1, nparams(cv4_m[1]),
+            ),
+            "cv4_2": pack_stage(
+                "cv4_2", "mask", "cv4.2 · 32ch 係数", f"Conv2d({nm}→{nm}, k=1, bias=True)",
+                f"model.23.cv4.{s}.2", f"mc = F.conv2d(m1, cv4.{s}.2.weight, cv4.{s}.2.bias)  # 32ch 係数 (正/負)",
+                f"Mask 係数枝の最終 1×1 畳み込み（BN・SiLU なし）。各マスで ProtoNet の 32 枚ベースマスクに対する重み係数（正＝強調、負＝打ち消し）を出力する。",
+                m2, nparams(cv4_m[2]),
+            ),
+            **proto_stages,
+        }
+        side_names = ["左 (l)", "上 (t)", "右 (r)", "下 (b)"]
+        stages["dfl"]["sides"] = [
+            dict(name=side_names[k], img=png_gray(dfl_exp[k].numpy(), H),
+                 mean=r4(dfl_exp[k].mean()), max=r4(dfl_exp[k].max()))
+            for k in range(4)
+        ]
+
+        scales_data.append(dict(
+            s=s, name=f"P{s+3}/{stride}", role=SCALE_ROLES[s], inName=IN_NAMES[s],
+            stride=stride, C_in=int(C_in), H=int(H), W=int(W),
+            maxscore=round(float(csig[0].max()), 5),
+            boxParams=int(nparams(cv2_m)), clsParams=int(nparams(cv3_m)),
+            maskParams=int(nparams(cv4_m)), protoParams=proto_params,
+            stages=stages,
+        ))
+
+offs = [0]
+for sc in scales_data:
+    offs.append(offs[-1] + sc["H"] * sc["W"])
+
+
+def make_dfl_for_scale(cid, s):
+    sc_map = cls_sig_list[s][cid]
+    H, W = sc_map.shape
+    idx = int(torch.argmax(sc_map))
+    gy, gx = divmod(idx, W)
+    dist = box_raw_list[s][:, gy, gx].view(4, 16).softmax(1)
+    return dict(
+        level=s, stride=scales_data[s]["stride"], gx=gx, gy=gy,
+        cls=names[cid], score=round(float(sc_map[gy, gx]), 5),
+        probs=[[round(float(p), 4) for p in r] for r in dist],
+        expect=[round(float((r * torch.arange(16)).sum()), 3) for r in dist],
+    )
+
+
+def make_dfl_global(cid):
+    anchor = int(torch.argmax(scores[cid]))
+    lv = max(i for i in range(3) if anchor >= offs[i])
+    return make_dfl_for_scale(cid, lv)
+
+
+# 全 80 クラスについて cv2 / cv3 / cv4 / proto のクラス専用寄与マップを抽出
+classes = {}
+bins_dfl = torch.arange(16, dtype=torch.float32).view(1, 16, 1, 1)
+
+for rank, cid in enumerate(class_order):
+    cls_max_v = float(cls_max[cid])
+    scale_hi = max(cls_max_v, 1e-5)
+
+    # ProtoNet (P3 共有) のクラス別寄与: このクラスの検出箱（なければ最大反応アンカー）のマスク係数を使って proto 内を逆伝播
+    cls_boxes = [b for b in boxes if b["cls"] == cid]
+    fg_p = feats[0].clone().requires_grad_(True)
+    pr = det.proto
+    p0 = pr.cv1(fg_p); p0.retain_grad()
+    p1 = pr.upsample(p0); p1.retain_grad()
+    p2 = pr.cv2(p1); p2.retain_grad()
+    p3 = pr.cv3(p2); p3.retain_grad()  # (1, 32, 160, 160)
+
+    if cls_boxes:
+        p_target = torch.tensor(0.0)
+        for cb in cls_boxes:
+            mc_t = torch.tensor(cb["mc"], dtype=torch.float32).view(nm, 1, 1)
+            ml = (p3[0] * mc_t).sum(0)
+            x1, y1, x2, y2 = [max(0, min(PW, int(round(v * PW / 640.0)))) for v in cb["xyxy"]]
+            x2, y2 = max(x1 + 1, x2), max(y1 + 1, y2)
+            p_target = p_target + torch.relu(ml[y1:y2, x1:x2]).sum()
+        pinfo = f"「{names[cid]}」検出 {len(cls_boxes)} 個の箱領域における合成マスク（Σ c_k·P_k）から ProtoNet 内を逆伝播"
+    else:
+        anchor = int(torch.argmax(scores[cid]))
+        lv = max(i for i in range(3) if anchor >= offs[i]); local = anchor - offs[lv]
+        gy, gx = divmod(local, scales_data[lv]["W"])
+        mc_t = mc_raw_list[lv][:, gy, gx].detach().view(nm, 1, 1)
+        p_target = torch.relu((p3[0] * mc_t).sum(0)).sum()
+        pinfo = f"「{names[cid]}」最大反応アンカー（P{lv+3}）の 32ch マスク係数 × ベースマスクから ProtoNet 内を逆伝播"
+    if float(p_target.detach()) <= 1e-8:
+        p_target = (p3[0] * mc_t).sum()
+    p_target.backward()
+
+    proto_cams = {}
+    p_cam_side = 80 if rank < 10 else 48
+    for sid, tens in [("proto_cv1", p0), ("proto_up", p1), ("proto_cv2", p2), ("proto_cv3", p3)]:
+        A_t, G_t = tens[0].detach(), tens.grad[0].detach()
+        prod = G_t * A_t
+        hr = torch.relu(prod.sum(0)).numpy()
+        pos_prod = torch.relu(prod)
+        imp = pos_prod.sum(dim=(1, 2)).numpy()
+        if float(imp.max()) > 1e-12:
+            tot = float(imp.sum()) + 1e-12
+            ch_list = []
+            for c in np.argsort(-imp)[:6]:
+                c = int(c)
+                if float(imp[c]) <= 1e-12:
+                    continue
+                item = dict(idx=c, share=round(float(imp[c] / tot), 3))
+                if rank < 10:
+                    item["img"] = png_cam(pos_prod[c].numpy(), 64)
+                ch_list.append(item)
+            proto_cams[sid] = dict(cam=png_cam(hr, p_cam_side), ch=ch_list)
+        else:
+            proto_cams[sid] = dict(cam=None, ch=[])
+
+    per_scale = []
+    for s in range(3):
+        H = scales_data[s]["H"]
+        stride = scales_data[s]["stride"]
+        cam_side = min(H, 64 if rank < 10 else 40)
+        ch_side = min(H, 64)
+        cams = dict(proto_cams)
+
+        # Class 枝 (cv3)
+        fg = feats[s].clone().requires_grad_(True)
+        cv3_m = det.cv3[s]
+        c00 = cv3_m[0][0](fg); c00.retain_grad()
+        c01 = cv3_m[0][1](c00); c01.retain_grad()
+        c10 = cv3_m[1][0](c01); c10.retain_grad()
+        c11 = cv3_m[1][1](c10); c11.retain_grad()
+        c2 = cv3_m[2](c11)
+        logits_c = c2[0, cid]
+        probs_c = logits_c.sigmoid()
+
+        mask = probs_c > 0.25
+        if mask.any():
+            target = logits_c[mask].sum()
+            tinfo = f"P{s+3}/{stride} の確信度 0.25 以上 {int(mask.sum())} マスのロジット合計から cv3 内を逆伝播"
+        else:
+            flat_idx = int(torch.argmax(logits_c))
+            gy, gx = divmod(flat_idx, H)
+            target = logits_c[gy, gx]
+            sc_v = float(probs_c[gy, gx].detach())
+            sc_t = f"{sc_v:.4f}" if 0 < sc_v < 0.01 else f"{sc_v:.3f}"
+            tinfo = f"P{s+3}/{stride} の最大反応マス ({gx},{gy}, 確信度 {sc_t}) のロジットから cv3 内を逆伝播"
+        target.backward()
+
+        for sid, tens in [("in", fg), ("cv3_0_0", c00), ("cv3_0_1", c01), ("cv3_1_0", c10), ("cv3_1_1", c11)]:
+            A_t, G_t = tens[0].detach(), tens.grad[0].detach()
+            prod = G_t * A_t
+            hr = torch.relu(prod.sum(0)).numpy()
+            pos_prod = torch.relu(prod)
+            imp = pos_prod.sum(dim=(1, 2)).numpy()
+            if float(imp.max()) > 1e-12:
+                tot = float(imp.sum()) + 1e-12
+                ch_list = []
+                for c in np.argsort(-imp)[:6]:
+                    c = int(c)
+                    if float(imp[c]) <= 1e-12:
+                        continue
+                    item = dict(idx=c, share=round(float(imp[c] / tot), 3))
+                    if rank < 10:
+                        item["img"] = png_cam(pos_prod[c].numpy(), ch_side)
+                    ch_list.append(item)
+                cams[sid] = dict(cam=png_cam(hr, cam_side), ch=ch_list)
+            else:
+                cams[sid] = dict(cam=None, ch=[])
+
+        # Box 枝 (cv2)
+        fg_b = feats[s].clone().requires_grad_(True)
+        cv2_m = det.cv2[s]
+        b0 = cv2_m[0](fg_b); b0.retain_grad()
+        b1 = cv2_m[1](b0); b1.retain_grad()
+        b2 = cv2_m[2](b1); b2.retain_grad()
+        dfl_exp_g = (b2[0].view(4, 16, H, H).softmax(dim=1) * bins_dfl).sum(dim=1)
+        probs_det = probs_c.detach()
+        mask_b = probs_det > 0.25
+        if mask_b.any():
+            b_target = (dfl_exp_g[:, mask_b] * probs_det[mask_b]).sum()
+            binfo = f"P{s+3}/{stride} の「{names[cid]}」検出 {int(mask_b.sum())} マスの DFL 4 辺距離から cv2 内を逆伝播"
+        else:
+            flat_idx = int(torch.argmax(probs_det))
+            gy, gx = divmod(flat_idx, H)
+            b_target = dfl_exp_g[:, gy, gx].sum()
+            binfo = f"P{s+3}/{stride} の「{names[cid]}」最大反応マス ({gx},{gy}) の DFL 4 辺距離から cv2 内を逆伝播"
+        b_target.backward()
+
+        for sid, tens in [("cv2_0", b0), ("cv2_1", b1), ("cv2_2", b2)]:
+            A_t, G_t = tens[0].detach(), tens.grad[0].detach()
+            abs_prod = (G_t * A_t).abs()
+            hr = abs_prod.sum(0).numpy()
+            imp = abs_prod.sum(dim=(1, 2)).numpy()
+            if float(imp.max()) > 1e-12:
+                tot = float(imp.sum()) + 1e-12
+                ch_list = []
+                for c in np.argsort(-imp)[:6]:
+                    c = int(c)
+                    if float(imp[c]) <= 1e-12:
+                        continue
+                    item = dict(idx=c, share=round(float(imp[c] / tot), 3))
+                    if rank < 10:
+                        item["img"] = png_cam(abs_prod[c].numpy(), ch_side)
+                    ch_list.append(item)
+                cams[sid] = dict(cam=png_cam(hr, cam_side), ch=ch_list)
+            else:
+                cams[sid] = dict(cam=None, ch=[])
+
+        # Mask 係数枝 (cv4)
+        fg_m = feats[s].clone().requires_grad_(True)
+        cv4_m = det.cv4[s]
+        m0 = cv4_m[0](fg_m); m0.retain_grad()
+        m1 = cv4_m[1](m0); m1.retain_grad()
+        m2 = cv4_m[2](m1); m2.retain_grad()
+        if mask_b.any():
+            m_target = (m2[0, :, mask_b].abs() * probs_det[mask_b]).sum()
+            minfo = f"P{s+3}/{stride} の「{names[cid]}」検出 {int(mask_b.sum())} マスの 32ch マスク係数から cv4 内を逆伝播"
+        else:
+            flat_idx = int(torch.argmax(probs_det))
+            gy, gx = divmod(flat_idx, H)
+            m_target = m2[0, :, gy, gx].abs().sum()
+            minfo = f"P{s+3}/{stride} の「{names[cid]}」最大反応マス ({gx},{gy}) の 32ch マスク係数から cv4 内を逆伝播"
+        m_target.backward()
+
+        for sid, tens in [("cv4_0", m0), ("cv4_1", m1), ("cv4_2", m2)]:
+            A_t, G_t = tens[0].detach(), tens.grad[0].detach()
+            abs_prod = (G_t * A_t).abs()
+            hr = abs_prod.sum(0).numpy()
+            imp = abs_prod.sum(dim=(1, 2)).numpy()
+            if float(imp.max()) > 1e-12:
+                tot = float(imp.sum()) + 1e-12
+                ch_list = []
+                for c in np.argsort(-imp)[:6]:
+                    c = int(c)
+                    if float(imp[c]) <= 1e-12:
+                        continue
+                    item = dict(idx=c, share=round(float(imp[c] / tot), 3))
+                    if rank < 10:
+                        item["img"] = png_cam(abs_prod[c].numpy(), ch_side)
+                    ch_list.append(item)
+                cams[sid] = dict(cam=png_cam(hr, cam_side), ch=ch_list)
+            else:
+                cams[sid] = dict(cam=None, ch=[])
+
+        dfl_np = dfl_exp_g.detach().numpy()
+        pr_np = probs_det.numpy()
+        pmax = float(pr_np.max())
+        w_cls = np.where(pr_np > 0.25, pr_np / (pmax + 1e-8), 0.0) if mask_b.any() else (pr_np / (pmax + 1e-8)) ** 4
+        dfl_cam = png_cam((dfl_np.mean(0) * w_cls), cam_side)
+        dfl_sides = [
+            dict(name=scales_data[s]["stages"]["dfl"]["sides"][k]["name"],
+                 img=png_cam(dfl_np[k] * w_cls, min(H, 48)))
+            for k in range(4)
+        ]
+
+        lg_np = logits_c.detach().numpy()
+        per_scale.append(dict(
+            maxscore=round(pmax, 5),
+            logitImg=png_gray(lg_np, H),
+            logitStats=stats_of(lg_np),
+            sigImg=png_cam(pr_np, H, hi=scale_hi),
+            sigStats=stats_of(pr_np),
+            targetInfo=tinfo,
+            boxInfo=binfo,
+            maskInfo=minfo,
+            protoInfo=pinfo,
+            cams=cams,
+            dflCam=dfl_cam,
+            dflSides=dfl_sides,
+            dfl=make_dfl_for_scale(cid, s),
+        ))
+
+    cls_count = sum(1 for b in boxes if b["cls"] == cid)
+    classes[str(cid)] = dict(
+        id=cid, name=names[cid], maxscore=round(cls_max_v, 5), count=cls_count,
+        dfl=make_dfl_global(cid), scales=per_scale,
+    )
+
+best_cls = boxes[0]["cls"] if boxes else class_order[0]
+data = dict(
+    headType="seg",
+    title="YOLO11n-seg Segment Head",
+    parentPage="yolo11_seg_viz.html",
+    parentLabel="← YOLO11n-seg 全体",
+    outShape=list(pred.shape),
+    source=src_name, orig=[img0.shape[1], img0.shape[0]], version=ultralytics.__version__,
+    detectParams=int(nparams(det)), image=jpg(img),
+    names={int(k): v for k, v in names.items()},
+    seg=seg_data,
+    stageOrder=STAGE_ORDER, scales=scales_data,
+    candidates=len(cands), cands=cands, boxes=boxes,
+    dfl=make_dfl_global(best_cls),
+    classOrder=class_order, classes=classes,
+)
+json.dump(data, open(OUT, "w"), separators=(",", ":"))
+print(OUT, OUT.stat().st_size // 1024, "KB", "scales", len(scales_data), "classes", len(classes), "boxes", len(boxes))

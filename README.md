@@ -31,6 +31,7 @@ uv pip install ultralytics
 uv run python scripts/extract.py                  # YOLO11n の中間データとクラス別寄与を data/data.json に書き出す
 uv run python scripts/extract.py --model yolo11_seg # 他モデルも指定可（yolo11_seg / yolo11_pose / yolo26 / yolov8 / yolov9 / yolov10）
 uv run python scripts/extract_detect.py             # YOLO11n Detect Head の各中間層データを data/detect_data.json に書き出す
+uv run python scripts/extract_segment_head.py       # YOLO11n-seg Segment Head の各中間層データを data/segment_head_data.json に書き出す
 uv run python scripts/extract_pose_head.py          # YOLO11n-pose Pose Head の各中間層データを data/pose_head_data.json に書き出す
 uv run python scripts/trace_ops.py                  # PyTorch 演算の対応表と途中出力を data/ops.json・data/units.json に保存（--model 対応）
 uv run python scripts/build.py                      # src/ と data/ を結合して各モデルの *_viz.html と Head 専用 HTML を出力
@@ -50,23 +51,25 @@ uv run python scripts/export_onnx.py    # ブラウザ推論用モデル yolo11n
 ├── yolov8_viz.html          # 完成 HTML（YOLOv8n L0–L22）
 ├── yolov9_viz.html          # 完成 HTML（YOLOv9t L0–L22）
 ├── yolov10_viz.html         # 完成 HTML（YOLOv10n L0–L23・PSA / SCDown / v10Detect）
-├── yolo11n_detect_head_viz.html # 完成 HTML（YOLO11n Detect Head 各中間層専用ページ）
-├── yolo11n_pose_head_viz.html   # 完成 HTML（YOLO11n-pose Pose Head 各中間層・17 関節専用ページ）
+├── yolo11n_detect_head_viz.html  # 完成 HTML（YOLO11n Detect Head 各中間層専用ページ）
+├── yolo11n_segment_head_viz.html # 完成 HTML（YOLO11n-seg Segment Head 各中間層・ProtoNet 専用ページ）
+├── yolo11n_pose_head_viz.html    # 完成 HTML（YOLO11n-pose Pose Head 各中間層・17 関節専用ページ）
 ├── yolo11n_viz.onnx         # ブラウザ推論用 ONNX（全中間層・注意行列・生出力付き）
 ├── src/                     # フロントエンドのソース（build.py がインライン結合）
 │   ├── shared/              # 両ページ共通のスタイル・描画・80ch クラス選択（base.css / common.js）
 │   ├── main/                # モデル全体ページ（index.html / style.css / app.js / infer.js）
-│   └── detect/              # Detect / Pose Head 専用ページ（index.html / style.css / app.js）
+│   └── detect/              # Detect / Segment / Pose Head 専用ページ（index.html / style.css / app.js）
 ├── scripts/                 # データ抽出・ビルド用 Python スクリプト
 │   ├── common.py            # モデル読み込み・画像エンコード・NMS デコード等の共通処理
 │   ├── extract.py           # 各層の特徴マップ・HiResCAM・注意・検出ヘッド出力を data/data.json に保存
 │   ├── extract_detect.py    # YOLO11n Detect Head の全中間層（cv2 / cv3 / DFL / Sigmoid）を保存
+│   ├── extract_segment_head.py # YOLO11n-seg Segment Head の全中間層（cv2 / cv3 / cv4 / ProtoNet）を保存
 │   ├── extract_pose_head.py # YOLO11n-pose Pose Head の全中間層（cv2 / cv3 / cv4 / 17 関節）を保存
 │   ├── trace_ops.py         # PyTorch 演算トレースと途中出力を data/ops.json・data/units.json に保存
 │   ├── export_onnx.py       # ブラウザ推論用 ONNX を書き出す
 │   └── build.py             # src/ と data/ を結合して HTML を生成
 └── data/                    # 事前計算済みデータ（test.jpg）
-    ├── data.json / ops.json / units.json / detect_data.json / pose_head_data.json
+    ├── data.json / ops.json / units.json / detect_data.json / segment_head_data.json / pose_head_data.json
     ├── yolo11_seg/          # YOLO11n-seg 用データ
     ├── yolo11_pose/         # YOLO11n-pose 用データ
     ├── yolo26/              # YOLO26n 用データ

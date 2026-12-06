@@ -1070,6 +1070,7 @@ function renderValues() {
     d += `<div class="hdr fam-${famOf(i)}"><span class="badge">${i < 0 ? "入力 x" : `L${i} · ${typ(i)}`}</span>${i >= 0 ? `<span class="spec">${esc(spec(i))}</span>` : ""}`;
     if (i >= 0) d += `<button type="button" class="act-btn" data-exp="${i}">${expanded.has(i) ? "⊟ 展開を閉じる" : "⊞ PyTorch の演算に展開"}</button>`;
     if (i === HEAD && META.id === "yolo11") d += `<a class="act-btn" href="yolo11n_detect_head_viz.html" style="text-decoration:none;display:inline-flex;align-items:center">Detect Head 中間層ページ →</a>`;
+    if (i === HEAD && META.id === "yolo11_seg") d += `<a class="act-btn" href="yolo11n_segment_head_viz.html" style="text-decoration:none;display:inline-flex;align-items:center">Segment Head 中間層ページ →</a>`;
     if (i === HEAD && META.id === "yolo11_pose") d += `<a class="act-btn" href="yolo11n_pose_head_viz.html" style="text-decoration:none;display:inline-flex;align-items:center">Pose Head 中間層ページ →</a>`;
     d += `</div><div class="formula">${i >= 0 ? `入力 ${ins.map(j => `${vname(j)} ${tup(outShape(j))}`).join(" + ")} → ` : ""}出力 ${tup(outShape(i))}${i >= 0 ? ` · ${fmt(paramsOf(i))} params` : ""}</div>`;
     d += `<p class="desc">${descOf(i)}</p>`;

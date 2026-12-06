@@ -25,6 +25,11 @@
 .kpt-row .kb i { display: block; height: 100%; border-radius: 3px; }
 .kpt-row .kv { min-width: 2.6em; text-align: right; color: var(--muted); }
 .kpt-row.low { opacity: .45; }
+.proto-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); gap: 5px; margin-top: 4px; }
+.proto-grid .tbox { padding: 3px; }
+.proto-grid .tbox .t { font-size: 9px; margin-bottom: 2px; }
+.dg .edge.shared { stroke-dasharray: 4 3; opacity: .75; }
+.dg .shared-pill { font: 600 9px var(--mono); fill: var(--router); }
 .mat-wrap { overflow-x: auto; }
 .mat { border-collapse: collapse; width: 100%; font: 11px var(--sans); }
 .mat th, .mat td { border: 1px solid var(--line); padding: 6px 8px; vertical-align: middle; text-align: center; }

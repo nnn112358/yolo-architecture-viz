@@ -1,6 +1,7 @@
 const D = /*__HEAD_DATA__*/;
 const IS_POSE = D.headType === "pose";
-const HEAD_NAME = IS_POSE ? "Pose Head" : "Detect Head";
+const IS_SEG = D.headType === "seg";
+const HEAD_NAME = IS_POSE ? "Pose Head" : IS_SEG ? "Segment Head" : "Detect Head";
 const OUT_SHAPE = D.outShape || [1, 84, 8400];
 const PICK_NAMES = D.pickerNames || D.names;
 const overlay = (canvas, heatSrc, alpha = 0.68, size = 640) => overlayImg(canvas, D.image, heatSrc, alpha, size);
@@ -14,18 +15,27 @@ function hl(t) {
 /* ================= 状態 ================= */
 const BOX_IDS = ["cv2_0", "cv2_1", "cv2_2", "dfl"];
 const CLS_IDS = ["cv3_0_0", "cv3_0_1", "cv3_1_0", "cv3_1_1", "cv3_2", "sig"];
-const POSE_IDS = IS_POSE ? ["cv4_0", "cv4_1", "cv4_2", "kpt"] : [];
-const NAV_ORDER = ["in", ...BOX_IDS, ...CLS_IDS, ...POSE_IDS, "out"];
-const CAM_STAGES = new Set(["in", "cv2_0", "cv2_1", "cv2_2", "cv3_0_0", "cv3_0_1", "cv3_1_0", "cv3_1_1", ...(IS_POSE ? ["cv4_0", "cv4_1", "cv4_2"] : [])]);
+const EXTRA_IDS = IS_POSE ? ["cv4_0", "cv4_1", "cv4_2", "kpt"] : IS_SEG ? ["cv4_0", "cv4_1", "cv4_2"] : [];
+const PROTO_IDS = IS_SEG ? ["proto_cv1", "proto_up", "proto_cv2", "proto_cv3"] : [];
+const NAV_ORDER = ["in", ...BOX_IDS, ...CLS_IDS, ...EXTRA_IDS, ...PROTO_IDS, "out"];
+const CAM_STAGES = new Set([
+  "in", "cv2_0", "cv2_1", "cv2_2", "cv3_0_0", "cv3_0_1", "cv3_1_0", "cv3_1_1",
+  ...(IS_POSE || IS_SEG ? ["cv4_0", "cv4_1", "cv4_2"] : []),
+  ...(IS_SEG ? PROTO_IDS : []),
+]);
 
-let selScale = 2, selStage = IS_POSE ? "kpt" : "cv3_2", selCls = null, selInst = 0, mode = "sel", showHeat = false;
-let thumbSize = IS_POSE ? 36 : 44;
+let selScale = IS_SEG ? 0 : 2, selStage = IS_POSE ? "kpt" : IS_SEG ? "proto_cv3" : "cv3_2", selCls = null, selInst = 0, showAllProtos = false, mode = "sel", showHeat = false;
+let thumbSize = IS_SEG ? 32 : IS_POSE ? 36 : 44;
 
 const curScale = () => D.scales[selScale];
 const clsData = () => selCls === null ? null : D.classes[String(selCls)] || null;
 const filteredBoxes = () => (IS_POSE || selCls === null) ? D.boxes : D.boxes.filter(b => b.cls === selCls);
 const filteredCands = () => (IS_POSE || selCls === null) ? D.cands : D.cands.filter(c => c.cls === selCls);
-const stageFam = sid => sid === "in" ? "structure" : (sid === "out" || sid === "sig" || sid === "kpt") ? "output" : sid === "dfl" ? "router" : sid.startsWith("cv2") ? "ff" : sid.startsWith("cv4") ? "attention" : "conv";
+const stageFam = sid => sid === "in" ? "structure"
+  : (sid === "out" || sid === "sig" || sid === "kpt" || sid === "proto_cv3") ? "output"
+  : (sid === "dfl" || sid.startsWith("proto_")) ? "router"
+  : sid.startsWith("cv2") ? "ff"
+  : sid.startsWith("cv4") ? "attention" : "conv";
 
 function stageMapSrc(s, sid) {
   const st = D.scales[s].stages[sid], cd = clsData();
@@ -66,23 +76,24 @@ function renderQuickBar() {
 const svgThumb = {};
 let geo = null, zoom = 1;
 function nodeDims() {
-  const minW = IS_POSE ? 182 : 204;
-  if (thumbSize <= 48) return { nw: Math.max(minW, thumbSize + (IS_POSE ? 136 : 150)), nh: Math.max(54, thumbSize + 20), gapY: 16, stack: false };
+  const minW = IS_SEG ? 182 : IS_POSE ? 182 : 204;
+  if (thumbSize <= 48) return { nw: Math.max(minW, thumbSize + (IS_SEG ? 142 : IS_POSE ? 136 : 150)), nh: Math.max(54, thumbSize + 20), gapY: 16, stack: false };
   return { nw: Math.max(minW, thumbSize + 26), nh: 22 + thumbSize + 22, gapY: 16, stack: true };
 }
 function layout() {
-  const { nw, nh, gapY } = nodeDims(), colGap = IS_POSE ? 32 : 44, padX = 20, topY = 26;
-  const cols = IS_POSE ? [BOX_IDS, CLS_IDS, POSE_IDS] : [BOX_IDS, CLS_IDS];
+  const { nw, nh, gapY } = nodeDims(), colGap = IS_SEG ? 24 : IS_POSE ? 32 : 44, padX = 18, topY = 26;
+  const cols = IS_SEG ? [BOX_IDS, CLS_IDS, EXTRA_IDS, PROTO_IDS] : IS_POSE ? [BOX_IDS, CLS_IDS, EXTRA_IDS] : [BOX_IDS, CLS_IDS];
   const colX = cols.map((_, c) => padX + c * (nw + colGap));
   const totalW = colX[colX.length - 1] + nw + padX, midCx = totalW / 2;
   const box = {}, inW = Math.max(nw, 224);
-  box.in = { x: midCx - inW / 2, y: topY, w: inW, h: nh, cx: midCx };
+  const inCx = IS_SEG ? (colX[0] + colX[2] + nw) / 2 : midCx;
+  box.in = { x: inCx - inW / 2, y: topY, w: inW, h: nh, cx: inCx };
   const branchTop = box.in.y + nh + 56;
   cols.forEach((ids, c) => {
     ids.forEach((id, k) => { box[id] = { x: colX[c], y: branchTop + k * (nh + gapY), w: nw, h: nh, cx: colX[c] + nw / 2 }; });
   });
   const maxRows = Math.max(...cols.map(c => c.length));
-  const outY = branchTop + maxRows * (nh + gapY) + 18, outW = Math.max(nw + 54, 268), outH = 58;
+  const outY = branchTop + maxRows * (nh + gapY) + 18, outW = Math.max(nw + 84, 290), outH = 58;
   box.out = { x: midCx - outW / 2, y: outY, w: outW, h: outH, cx: midCx };
   return { box, branchTop, colX, nw, nh, gapY, W: totalW, H: outY + outH + 22 };
 }
@@ -90,16 +101,23 @@ function renderDiagram() {
   geo = layout();
   const G = geo, sc = curScale(), cd = clsData(), { stack } = nodeDims();
   let s = `<defs><marker id="ar" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" class="arrow"/></marker></defs>`;
-  const cols = IS_POSE
+  const cols = IS_SEG
     ? [
-      { ids: BOX_IDS, title: `BOX 枝 · cv2.${sc.s} (${fmt(sc.boxParams)}p)`, align: "start", tx: G.colX[0] - 6 },
-      { ids: CLS_IDS, title: `CLASS 枝 · cv3.${sc.s} (${fmt(sc.clsParams)}p)`, align: "middle", tx: G.colX[1] + G.nw / 2 },
-      { ids: POSE_IDS, title: `POSE 枝 · cv4.${sc.s} (${fmt(sc.kptParams)}p)`, align: "end", tx: G.colX[2] + G.nw + 6 },
+      { ids: BOX_IDS, title: `BOX · cv2.${sc.s} (${fmt(sc.boxParams)}p)`, align: "start", tx: G.colX[0] - 6 },
+      { ids: CLS_IDS, title: `CLASS · cv3.${sc.s} (${fmt(sc.clsParams)}p)`, align: "middle", tx: G.colX[1] + G.nw / 2 },
+      { ids: EXTRA_IDS, title: `MASK 係数 · cv4.${sc.s} (${fmt(sc.maskParams)}p)`, align: "middle", tx: G.colX[2] + G.nw / 2 },
+      { ids: PROTO_IDS, title: `PROTO · P3共有 (${fmt(sc.protoParams)}p)`, align: "end", tx: G.colX[3] + G.nw + 6, sharedProto: true },
     ]
-    : [
-      { ids: BOX_IDS, title: `BOX 枝 · cv2.${sc.s} (${fmt(sc.boxParams)}p)`, align: "start", tx: G.colX[0] - 8 },
-      { ids: CLS_IDS, title: `CLASS 枝 · cv3.${sc.s} (${fmt(sc.clsParams)}p)`, align: "end", tx: G.colX[1] + G.nw + 8 },
-    ];
+    : IS_POSE
+      ? [
+        { ids: BOX_IDS, title: `BOX 枝 · cv2.${sc.s} (${fmt(sc.boxParams)}p)`, align: "start", tx: G.colX[0] - 6 },
+        { ids: CLS_IDS, title: `CLASS 枝 · cv3.${sc.s} (${fmt(sc.clsParams)}p)`, align: "middle", tx: G.colX[1] + G.nw / 2 },
+        { ids: EXTRA_IDS, title: `POSE 枝 · cv4.${sc.s} (${fmt(sc.kptParams)}p)`, align: "end", tx: G.colX[2] + G.nw + 6 },
+      ]
+      : [
+        { ids: BOX_IDS, title: `BOX 枝 · cv2.${sc.s} (${fmt(sc.boxParams)}p)`, align: "start", tx: G.colX[0] - 8 },
+        { ids: CLS_IDS, title: `CLASS 枝 · cv3.${sc.s} (${fmt(sc.clsParams)}p)`, align: "end", tx: G.colX[1] + G.nw + 8 },
+      ];
   const splitY = G.box.in.y + G.box.in.h + 14;
   const line = (a, b) => `<path class="edge" d="M${a.cx},${a.y + a.h} L${b.cx},${b.y - 2}" marker-end="url(#ar)"/>`;
   cols.forEach((col, ci) => {
@@ -107,9 +125,14 @@ function renderDiagram() {
     s += `<rect class="group-box" x="${G.colX[ci] - 10}" y="${G.branchTop - 10}" width="${G.nw + 20}" height="${ch + 20}" rx="9"/>`;
     s += `<text class="col-title" x="${col.tx}" y="${G.branchTop - 15}" text-anchor="${col.align}">${col.title}</text>`;
     const first = G.box[col.ids[0]], last = G.box[col.ids[col.ids.length - 1]];
-    s += `<path class="edge" d="M${G.box.in.cx},${G.box.in.y + G.box.in.h} L${G.box.in.cx},${splitY} L${first.cx},${splitY} L${first.cx},${first.y - 2}" marker-end="url(#ar)"/>`;
+    if (col.sharedProto && selScale > 0) {
+      s += `<text class="shared-pill" x="${first.cx}" y="${G.box.in.y + G.box.in.h - 4}" text-anchor="middle">x16 (P3/8 共有)</text>`;
+      s += `<path class="edge shared" d="M${first.cx},${G.box.in.y + G.box.in.h + 2} L${first.cx},${first.y - 2}" marker-end="url(#ar)"/>`;
+    } else {
+      s += `<path class="edge" d="M${G.box.in.cx},${G.box.in.y + G.box.in.h} L${G.box.in.cx},${splitY} L${first.cx},${splitY} L${first.cx},${first.y - 2}" marker-end="url(#ar)"/>`;
+    }
     for (let k = 0; k < col.ids.length - 1; k++) s += line(G.box[col.ids[k]], G.box[col.ids[k + 1]]);
-    const dx = cols.length === 3 ? (ci - 1) * 56 : (ci === 0 ? -42 : 42);
+    const dx = cols.length === 4 ? (ci - 1.5) * 44 : cols.length === 3 ? (ci - 1) * 56 : (ci === 0 ? -42 : 42);
     const tx = G.box.out.cx + dx;
     s += `<path class="edge" d="M${last.cx},${last.y + last.h} L${last.cx},${G.box.out.y - 14} L${tx},${G.box.out.y - 14} L${tx},${G.box.out.y - 2}" marker-end="url(#ar)"/>`;
   });
@@ -136,10 +159,12 @@ function renderDiagram() {
   const ob = G.box.out, fBoxes = filteredBoxes();
   const outSub = IS_POSE
     ? `(${OUT_SHAPE.join(", ")}) → 人物 ${D.boxes.length} 人 · 17 関節骨格`
-    : `(${OUT_SHAPE.join(", ")}) → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`;
+    : IS_SEG
+      ? `(${OUT_SHAPE.join(", ")}) + 32 masks → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`
+      : `(${OUT_SHAPE.join(", ")}) → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`;
   s += `<g class="node fam-output${selStage === "out" ? " lit" : ""}" data-st="out"><title>3 スケールの出力を結合して NMS</title>`;
   s += `<rect class="face" x="${ob.x}" y="${ob.y}" width="${ob.w}" height="${ob.h}" rx="7"/>`;
-  s += `<text class="label" x="${ob.cx}" y="${ob.y + 23}" text-anchor="middle">3 スケール結合 → NMS${IS_POSE ? " & 骨格" : ""}</text>`;
+  s += `<text class="label" x="${ob.cx}" y="${ob.y + 23}" text-anchor="middle">3 スケール結合 → NMS${IS_POSE ? " & 骨格" : IS_SEG ? " & マスク合成" : ""}</text>`;
   s += `<text class="sub-l" x="${ob.cx}" y="${ob.y + 41}" text-anchor="middle">${outSub}</text></g>`;
 
   const el = $("canvas");
@@ -163,6 +188,38 @@ function fit() {
   svg.setAttribute("width", geo.W * zoom); svg.setAttribute("height", geo.H * zoom);
 }
 new ResizeObserver(() => fit()).observe($("canvas"));
+
+/* ================= Segment マスク合成パネル ================= */
+function segCoeffSVG(box) {
+  const mc = box.mc || [], W = 310, H = 92, mx = Math.max(0.5, ...mc.map(Math.abs)), mid = 48, bw = W / mc.length;
+  let s = `<line x1="0" y1="${mid}" x2="${W}" y2="${mid}" stroke="var(--rule)" stroke-width="1"/>`;
+  mc.forEach((v, k) => {
+    const h = Math.abs(v) / mx * 36, y = v >= 0 ? mid - h : mid, col = v >= 0 ? "var(--ff)" : "var(--router)";
+    s += `<rect x="${(k * bw + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, bw - 2).toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${col}" opacity="0.85"><title>P${k}: ${v >= 0 ? "+" : ""}${v.toFixed(3)}</title></rect>`;
+  });
+  s += `<text x="0" y="10">正の係数 (青) / 負の係数 (橙) · 最大 |c|=${mx.toFixed(2)}</text><text x="0" y="${H - 2}">P0</text><text x="${W}" y="${H - 2}" text-anchor="end">P31</text>`;
+  return `<div class="t">マスク係数 32ch（${esc(box.name)} ${box.conf.toFixed(2)}）</div><svg width="${W}" height="${H}">${s}</svg>`;
+}
+function renderSegSynthPanel() {
+  if (!IS_SEG || !D.seg) return "";
+  const fBoxes = filteredBoxes();
+  const idx = Math.min(selInst, Math.max(0, fBoxes.length - 1)), sb = fBoxes[idx];
+  let d = `<div class="sec">インスタンスマスク合成: 32 枚ベースマスク（ProtoNet 160×160）× 32ch マスク係数</div>`;
+  if (fBoxes.length > 1) {
+    d += `<div class="cls-quick"><span class="lbl">確認する物体:</span>` + fBoxes.slice(0, 8).map((b, bi) => `<button type="button" class="mini${bi === idx ? " active" : ""}" data-inst="${bi}">#${bi + 1} ${esc(b.name)} (${b.conf.toFixed(2)})</button>`).join("") + `</div>`;
+  }
+  if (sb && sb.mc) {
+    d += `<div class="tensors"><div class="tbox dfl">${segCoeffSVG(sb)}</div><div class="tbox"><div class="t">合成＋箱切り抜き (#${idx + 1} ${esc(sb.name)})</div>${canv(`id="fig-seg-one" data-inst="${idx}"`, 160)}</div></div>`;
+    const ranked = sb.mc.map((v, k) => ({ k, v, a: Math.abs(v) })).sort((p, q) => q.a - p.a);
+    const list = showAllProtos ? D.seg.protos.map(p => ({ k: p.idx, v: sb.mc[p.idx] })) : ranked.slice(0, 8);
+    d += `<div class="cls-quick" style="margin-top:6px"><span class="lbl">${showAllProtos ? "全 32 枚のベースマスク（P0–P31）" : "寄与が大きいベースマスク上位 8 枚（|係数| 順）"}:</span><button type="button" class="mini" data-toggle-protos="1">${showAllProtos ? "上位 8 枚に戻す" : "全 32 枚を見る"}</button></div>`;
+    d += `<div class="proto-grid">` + list.map(p => `<div class="tbox"><div class="t">P${p.k} (${p.v >= 0 ? "+" : ""}${p.v.toFixed(2)})</div>${canv(`data-proto="${p.k}"`, 58)}</div>`).join("") + `</div>`;
+  } else {
+    d += `<div class="formula" style="margin-bottom:4px">このクラスは確信度 0.25 以上の検出なし（参考: ProtoNet ベースマスク先頭 8 枚）。</div>`;
+    d += `<div class="proto-grid">` + D.seg.protos.slice(0, 8).map(p => `<div class="tbox"><div class="t">P${p.idx}</div>${canv(`data-proto="${p.idx}"`, 58)}</div>`).join("") + `</div>`;
+  }
+  return d;
+}
 
 /* ================= Pose 人物骨格 & 17 関節バー ================= */
 function renderPosePersonPanel() {
@@ -196,10 +253,12 @@ function renderValues() {
   const sc = curScale(), cd = clsData(), fBoxes = filteredBoxes(), isOut = selStage === "out";
   const cardTitle = cd
     ? (IS_POSE ? `入力 · 関節 ${cd.id}:${esc(cd.name)}（検出 ${cd.count}/${D.boxes.length}人）` : `入力 · ch${cd.id} ${esc(cd.name)}（${fBoxes.length ? fBoxes.length + "個" : fmtScore(cd.maxscore)}）`)
-    : `入力画像 + 検出結果${IS_POSE ? "（骨格）" : ""}`;
-  const branchInfo = IS_POSE
-    ? `Box ${fmt(sc.boxParams)}p / Cls ${fmt(sc.clsParams)}p / Pose ${fmt(sc.kptParams)}p`
-    : `Box 枝 ${fmt(sc.boxParams)}p / Class 枝 ${fmt(sc.clsParams)}p`;
+    : `入力画像 + 検出結果${IS_POSE ? "（骨格）" : IS_SEG ? "（マスク）" : ""}`;
+  const branchInfo = IS_SEG
+    ? `Box ${fmt(sc.boxParams)}p / Cls ${fmt(sc.clsParams)}p / Mask ${fmt(sc.maskParams)}p / Proto ${fmt(sc.protoParams)}p`
+    : IS_POSE
+      ? `Box ${fmt(sc.boxParams)}p / Cls ${fmt(sc.clsParams)}p / Pose ${fmt(sc.kptParams)}p`
+      : `Box 枝 ${fmt(sc.boxParams)}p / Class 枝 ${fmt(sc.clsParams)}p`;
   const card = `<div class="input-card"><div class="card-head"><span class="card-title">${cardTitle}</span><span class="card-shape">${sc.name}</span></div>
     <canvas id="in-canvas" width="640" height="640"></canvas>
     <div class="mini-row"><button type="button" class="mini${showHeat && !isOut ? "" : " active"}" data-heat="0">入力と検出</button>${!isOut ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">この層の反応を重ねる</button>` : ""}</div>
@@ -253,13 +312,13 @@ function stageDetail(sc, sid) {
 
   // ---- クラス or 関節選択時の HiResCAM / 勾配寄与 ----
   if (cd && CAM_STAGES.has(sid)) {
-    const camObj = csc.cams[sid], isBox = sid.startsWith("cv2"), isKpt = sid.startsWith("cv4") || (IS_POSE && sid === "in");
+    const camObj = csc.cams[sid], isBox = sid.startsWith("cv2"), isProto = sid.startsWith("proto_"), isMask = IS_SEG && sid.startsWith("cv4"), isKpt = IS_POSE && (sid.startsWith("cv4") || sid === "in");
     d += renderQuickBar();
     if (sid === "cv2_2") d += `<div class="note">64 チャンネルの内訳: <code>ch 0–15</code> が左辺、<code>ch 16–31</code> が上辺、<code>ch 32–47</code> が右辺、<code>ch 48–63</code> が下辺の 16 段階ビンに対応します。</div>`;
-    if (sid === "cv4_2") d += `<div class="note">51 チャンネルの内訳: 関節 <code>k</code>（0〜16）に対し <code>ch 3k</code>=dx、<code>ch 3k+1</code>=dy、<code>ch 3k+2</code>=可視性ロジット。現在選択中「${cd.id}:${esc(cd.name)}」は <code>ch ${cd.id * 3}–${cd.id * 3 + 2}</code> です。</div>`;
+    if (IS_POSE && sid === "cv4_2") d += `<div class="note">51 チャンネルの内訳: 関節 <code>k</code>（0〜16）に対し <code>ch 3k</code>=dx、<code>ch 3k+1</code>=dy、<code>ch 3k+2</code>=可視性ロジット。現在選択中「${cd.id}:${esc(cd.name)}」は <code>ch ${cd.id * 3}–${cd.id * 3 + 2}</code> です。</div>`;
     const subj = IS_POSE ? (isKpt ? `関節 ${cd.id}「${esc(cd.name)}」` : "person（人物）") : `ch ${cd.id}「${esc(cd.name)}」`;
-    const methodLbl = isBox ? "cv2 内 Box 勾配寄与" : isKpt ? "cv4 内 キーポイント HiResCAM" : "cv3 内 HiResCAM";
-    d += `<div class="sec">${sc.name} · ${subj}に対する寄与（${methodLbl}）</div>`;
+    const methodLbl = isBox ? "cv2 内 Box 勾配寄与" : isProto ? "ProtoNet 内マスク合成 HiResCAM" : isMask ? "cv4 内マスク係数勾配寄与" : isKpt ? "cv4 内 キーポイント HiResCAM" : "cv3 内 HiResCAM";
+    d += `<div class="sec">${isProto ? "P3 共有" : sc.name} · ${subj}に対する寄与（${methodLbl}）</div>`;
     if (camObj && camObj.cam) {
       d += `<div class="tensors"><div class="tbox"><div class="t">${subj} 寄与マップ</div>${canv(`data-st-main="1"`, 144)}</div>`;
       d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-st-ov="1"`, 144)}</div>`;
@@ -276,9 +335,10 @@ function stageDetail(sc, sid) {
       });
       d += `</div>`;
       if (noImg.length) d += `<div class="ch-list"><span class="formula" style="align-self:center">寄与上位チャンネル:</span>${noImg.map(t => `<span class="ch-tag">${esc(t)}</span>`).join("")}</div>`;
-      const infoTxt = isBox ? csc.boxInfo : isKpt ? csc.kptInfo : csc.targetInfo;
+      const infoTxt = isBox ? csc.boxInfo : isProto ? csc.protoInfo : isMask ? csc.maskInfo : isKpt ? csc.kptInfo : csc.targetInfo;
       d += `<div class="formula">${esc(infoTxt)}。</div>`;
     } else d += `<div class="note">この層からの寄与は 0 でした。</div>`;
+    if (IS_SEG && (sid === "proto_cv3" || sid === "cv4_2")) d += renderSegSynthPanel();
     return d;
   }
 
@@ -296,23 +356,29 @@ function stageDetail(sc, sid) {
   }
 
   // ---- デフォルト（全チャンネル表示）----
+  if (IS_SEG && sid === "proto_cv3") {
+    d += renderQuickBar();
+    d += renderSegSynthPanel();
+    return d;
+  }
   if (sid === "cv2_2") d += `<div class="note">64 チャンネルの内訳: <code>ch 0–15</code> が左辺、<code>ch 16–31</code> が上辺、<code>ch 32–47</code> が右辺、<code>ch 48–63</code> が下辺の 16 段階ビンに対応します。</div>`;
-  if (sid === "cv4_2") {
+  if (IS_POSE && sid === "cv4_2") {
     d += renderQuickBar();
     d += `<div class="note">51 チャンネルの内訳: COCO 17 関節 × 3（<code>ch 3k</code>=dx オフセット、<code>ch 3k+1</code>=dy オフセット、<code>ch 3k+2</code>=可視性ロジット）。上のバーから関節を選ぶとその関節専用の寄与と dx/dy/vis マップを見られます。</div>`;
-  } else if (sid.startsWith("cv4")) {
+  } else if (sid.startsWith("cv4") || sid.startsWith("proto_")) {
     d += renderQuickBar();
   }
   const mainLabel = sid === "sig" ? (IS_POSE ? "person 確信度 (1ch)" : "80ch 最大確信度") : sid === "cv3_2" ? (IS_POSE ? "person 生ロジット (1ch)" : "80ch 平均ロジット") : `全 ${st.C}ch の |値| 平均`;
-  d += `<div class="sec">${sc.name} · ${esc(st.title)} の実際の出力 (1,${st.C},${st.H},${st.W})</div><div class="tensors">`;
+  d += `<div class="sec">${sid.startsWith("proto_") ? "P3 共有" : sc.name} · ${esc(st.title)} の実際の出力 (1,${st.C},${st.H},${st.W})</div><div class="tensors">`;
   d += `<div class="tbox"><div class="t">${mainLabel}</div>${canv(`data-st-main="1"`, 136)}</div>`;
   d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-st-ov="1"`, 136)}</div>`;
   d += `<div class="tbox dfl">${histSVG(st.stats)}</div>`;
   st.ch.forEach((c, k) => {
-    const chLbl = sid === "cv4_2" ? `ch ${c.idx} (${PICK_NAMES[Math.floor(c.idx / 3)]} ${["dx", "dy", "vis"][c.idx % 3]})` : `ch ${c.idx}`;
+    const chLbl = IS_POSE && sid === "cv4_2" ? `ch ${c.idx} (${PICK_NAMES[Math.floor(c.idx / 3)]} ${["dx", "dy", "vis"][c.idx % 3]})` : `ch ${c.idx}`;
     d += `<div class="tbox"><div class="t">${esc(chLbl)}</div>${canv(`data-ch="${k}"`, 84)}</div>`;
   });
   d += `</div><div class="formula">標準偏差が大きい上位 ${st.ch.length} チャンネルを表示。明るいほど値が大きい。</div>`;
+  if (IS_SEG && sid === "cv4_2") d += renderSegSynthPanel();
   return d;
 }
 
@@ -323,7 +389,7 @@ function outDetail() {
   d += renderQuickBar();
   d += `<div class="sec">${IS_POSE ? "person 確信度（解像度ごと）" : (cd ? `ch ${cd.id}「${esc(cd.name)}」の確信度（3 スケール共通基準）` : "全 80 クラスの最大確信度（解像度ごと）")}</div><div class="tensors">`;
   D.scales.forEach((sc, s) => { d += `<div class="tbox"><div class="t">${sc.name} · ${sc.H}×${sc.W} · 最大 ${fmtScore(cd ? cd.scales[s].maxscore : sc.maxscore)}</div>${canv(`data-out-lv="${s}"`, 148)}</div>`; });
-  d += `</div><div class="sec">NMS${!IS_POSE && cd ? `（ch ${cd.id}: ${esc(cd.name)}）` : ""}: 候補 ${fCands.length} 個 → 最終検出 ${fBoxes.length} 個${IS_POSE ? "（+ 17 関節骨格）" : ""}</div><div class="tensors">`;
+  d += `</div><div class="sec">NMS${!IS_POSE && cd ? `（ch ${cd.id}: ${esc(cd.name)}）` : ""}: 候補 ${fCands.length} 個 → 最終検出 ${fBoxes.length} 個${IS_POSE ? "（+ 17 関節骨格）" : IS_SEG ? "（+ マスク）" : ""}</div><div class="tensors">`;
   d += `<div class="tbox"><div class="t">候補 ${fCands.length} 個</div>${canv(`id="fig-cand"`, 172)}</div><div class="tbox"><div class="t">NMS 後 ${fBoxes.length} 個</div>${canv(`id="fig-final"`, 172)}</div>`;
   const listHtml = fBoxes.length
     ? fBoxes.slice(0, 12).map((b, bi) => IS_POSE
@@ -331,6 +397,7 @@ function outDetail() {
       : `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>ch${b.cls} ${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
     : `<div class="formula">${cd ? `ch ${cd.id}「${esc(cd.name)}」は確信度 0.25 以上の検出なし（最大 ${fmtScore(cd.maxscore)}）` : "検出なし"}</div>`;
   d += `<div class="det-list" style="flex:1;min-width:190px">${listHtml}</div></div>`;
+  if (IS_SEG) d += renderSegSynthPanel();
   if (IS_POSE) d += renderPosePersonPanel();
   d += `<div class="sec">最良アンカーの DFL（${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3}/${f.stride} マス (${f.gx}, ${f.gy})）</div>`;
   d += `<div class="tensors"><div class="tbox dfl">${dflSVG(f)}</div><div class="tbox"><div class="t">期待値 × ${f.stride} = 中心からの距離</div>${canv(`id="fig-dfl"`, 172)}</div></div>`;
@@ -347,7 +414,11 @@ function renderBranchAll(body) {
   html += `<div class="branch-sec"><div class="sec">入力（PAN 出力）</div><div class="branch-grid">${cardOf("in")}</div></div>`;
   html += `<div class="branch-sec"><div class="sec">BOX 枝 · cv2.${sc.s}（3×3 Conv ×2 → 1×1 Conv 64ch → DFL）</div><div class="branch-grid">${BOX_IDS.map(cardOf).join("")}</div></div>`;
   html += `<div class="branch-sec"><div class="sec">CLASS 枝 · cv3.${sc.s}（DWConv 3×3 + PWConv 1×1 ×2 → 1×1 Conv ${IS_POSE ? "1ch person" : "80ch"} → Sigmoid）</div><div class="branch-grid">${CLS_IDS.map(cardOf).join("")}</div></div>`;
-  if (IS_POSE) html += `<div class="branch-sec"><div class="sec">POSE 枝 · cv4.${sc.s}（3×3 Conv ×2 → 1×1 Conv 51ch → Kpts Decode 17 関節）</div><div class="branch-grid">${POSE_IDS.map(cardOf).join("")}</div></div>`;
+  if (IS_POSE) html += `<div class="branch-sec"><div class="sec">POSE 枝 · cv4.${sc.s}（3×3 Conv ×2 → 1×1 Conv 51ch → Kpts Decode 17 関節）</div><div class="branch-grid">${EXTRA_IDS.map(cardOf).join("")}</div></div>`;
+  if (IS_SEG) {
+    html += `<div class="branch-sec"><div class="sec">MASK 係数枝 · cv4.${sc.s}（3×3 Conv ×2 → 1×1 Conv 32ch マスク係数）</div><div class="branch-grid">${EXTRA_IDS.map(cardOf).join("")}</div></div>`;
+    html += `<div class="branch-sec"><div class="sec">PROTO 枝 · proto（P3 x16 共有 · Conv 3×3 → ConvT 2×2 ↑2 → Conv 3×3 → 32 ベースマスク 160×160）</div><div class="branch-grid">${PROTO_IDS.map(cardOf).join("")}</div></div>`;
+  }
   body.innerHTML = html;
   for (const c of body.querySelectorAll("canvas[data-all-st]")) { const [s, sid] = c.dataset.allSt.split(","); colorized(stageMapSrc(+s, sid), c); }
 }
@@ -358,8 +429,12 @@ const MAT_SUB = {
   cv3_0_0: "CLASS 枝 · DWConv(C_in, k=3)", cv3_0_1: IS_POSE ? "CLASS 枝 · PWConv(C_in→64, k=1)" : "CLASS 枝 · PWConv(C_in→80, k=1)",
   cv3_1_0: IS_POSE ? "CLASS 枝 · DWConv(64, k=3)" : "CLASS 枝 · DWConv(80, k=3)", cv3_1_1: IS_POSE ? "CLASS 枝 · PWConv(64→64, k=1)" : "CLASS 枝 · PWConv(80→80, k=1)",
   cv3_2: IS_POSE ? "CLASS 枝 · Conv2d(64→1 logit)" : "CLASS 枝 · Conv2d(80→80 logits)", sig: IS_POSE ? "CLASS 枝 · sigmoid → person 確信度" : "CLASS 枝 · sigmoid → 80ch 確信度",
-  cv4_0: "POSE 枝 · Conv(C_in→51, k=3)", cv4_1: "POSE 枝 · Conv(51→51, k=3)",
-  cv4_2: "POSE 枝 · Conv2d(51→51 = 17×3)", kpt: "POSE 枝 · 17 関節座標 & 可視確信度",
+  cv4_0: IS_SEG ? "MASK 枝 · Conv(C_in→32, k=3)" : "POSE 枝 · Conv(C_in→51, k=3)",
+  cv4_1: IS_SEG ? "MASK 枝 · Conv(32→32, k=3)" : "POSE 枝 · Conv(51→51, k=3)",
+  cv4_2: IS_SEG ? "MASK 枝 · Conv2d(32→32 係数)" : "POSE 枝 · Conv2d(51→51 = 17×3)",
+  kpt: "POSE 枝 · 17 関節座標 & 可視確信度",
+  proto_cv1: "PROTO (P3 共有) · Conv(64→64, 80×80)", proto_up: "PROTO (P3 共有) · ConvT 2×2 (→160×160)",
+  proto_cv2: "PROTO (P3 共有) · Conv(64→64, 160×160)", proto_cv3: "PROTO (P3 共有) · 32 ベースマスク",
 };
 function renderMatrix(body) {
   const cd = clsData();
@@ -385,21 +460,22 @@ async function fillValues() {
   const body = $("val-body"), sc = curScale(), cd = clsData(), fBoxes = filteredBoxes(), fCands = filteredCands();
   const dflForInput = cd ? cd.dfl : D.dfl;
   const focusKpt = IS_POSE ? selCls : null;
-  const drawTarget = (g, s, lw, label, showSk = true) => {
+  const drawTarget = async (g, s, lw, label, showExtras = true) => {
     if (fBoxes.length) {
+      if (IS_SEG && showExtras) await drawSegMasks(g, fBoxes, D.names, Math.round(640 * s), 0.45);
       drawBoxes(g, fBoxes, D.names, s, lw, label);
-      if (IS_POSE && showSk) drawPoseSkeletons(g, fBoxes, D.pose, s, 0.25, focusKpt);
+      if (IS_POSE && showExtras) drawPoseSkeletons(g, fBoxes, D.pose, s, 0.25, focusKpt);
     } else if (cd) drawDflAnchorBox(g, dflForInput, s, lw, label);
   };
   const ic = $("in-canvas");
   if (ic) {
-    if (showHeat && selStage !== "out") overlay(ic, stageMapSrc(selScale, selStage), 0.72).then(g => drawTarget(g, 1, 2, false, true));
+    if (showHeat && selStage !== "out") overlay(ic, stageMapSrc(selScale, selStage), 0.72).then(g => drawTarget(g, 1, 2, false, !IS_SEG));
     else overlay(ic, null).then(g => drawTarget(g, 1, 4, true, true));
   }
   if (selStage !== "out") {
     const st = sc.stages[selStage], mainSrc = stageMapSrc(selScale, selStage);
     for (const c of body.querySelectorAll("canvas[data-st-main]")) colorized(mainSrc, c);
-    for (const c of body.querySelectorAll("canvas[data-st-ov]")) overlay(c, mainSrc, 0.72, 320).then(g => drawTarget(g, 0.5, 1.8, false, true));
+    for (const c of body.querySelectorAll("canvas[data-st-ov]")) overlay(c, mainSrc, 0.72, 320).then(g => drawTarget(g, 0.5, 1.8, false, !IS_SEG));
     for (const c of body.querySelectorAll("canvas[data-ch]")) colorized(st.chPool[String(st.ch[+c.dataset.ch].idx)], c);
     if (cd && CAM_STAGES.has(selStage)) {
       const chs = cd.scales[selScale].cams[selStage]?.ch || [];
@@ -426,6 +502,17 @@ async function fillValues() {
     for (const c of body.querySelectorAll("canvas[data-out-lv]")) overlay(c, stageMapSrc(+c.dataset.outLv, "sig"), 0.72, 320);
     const fc = $("fig-cand"); if (fc) overlay(fc, null, 0, 320).then(g => { g.globalAlpha = 0.6; drawBoxes(g, fCands, D.names, 0.5, 1.5, false); g.globalAlpha = 1; });
     const ff = $("fig-final"); if (ff) overlay(ff, null, 0, 320).then(g => drawTarget(g, 0.5, 2, true, true));
+  }
+  if (D.seg) {
+    for (const c of body.querySelectorAll("canvas[data-proto]")) {
+      const p = D.seg.protos[+c.dataset.proto];
+      if (p) colorized(p.img, c);
+    }
+    const fso = $("fig-seg-one");
+    if (fso) {
+      const b = fBoxes[+fso.dataset.inst];
+      if (b) overlay(fso, null, 0, 320).then(async g => { await drawSegMasks(g, [b], D.names, 320, 0.58); drawBoxes(g, [b], D.names, 0.5, 2.5, true); });
+    }
   }
   const fpo = $("fig-pose-one");
   if (fpo && D.pose) {
@@ -461,6 +548,7 @@ function strip() {
 function renderAll() { renderDiagram(); renderValues(); strip(); }
 function setClass(val) {
   selCls = val === "" || val === null || val === undefined ? null : +val;
+  selInst = 0;
   clsPicker.syncControls(); badge(); renderAll();
 }
 const clsPicker = createClassPicker(IS_POSE
@@ -476,6 +564,7 @@ $("val-body").addEventListener("click", e => {
   const sc = e.target.closest("[data-set-cls]"); if (sc) { setClass(sc.dataset.setCls); return; }
   const pk = e.target.closest("[data-pick-cls]"); if (pk) { const cid = +pk.dataset.pickCls; setClass(selCls === cid ? null : cid); return; }
   const ins = e.target.closest("[data-inst]"); if (ins) { selInst = +ins.dataset.inst; renderValues(); return; }
+  const tp = e.target.closest("[data-toggle-protos]"); if (tp) { showAllProtos = !showAllProtos; renderValues(); return; }
   const jp = e.target.closest("[data-jump]"); if (jp) { const [s, sid] = jp.dataset.jump.split(","); selScale = +s; selStage = sid; mode = "sel"; renderAll(); }
 });
 $("mode-sel").onclick = () => { mode = "sel"; renderValues(); };
@@ -496,9 +585,10 @@ $("head-title").textContent = D.title || "YOLO11n Detect Head";
 $("parent-link").href = D.parentPage || "yolo11_viz.html";
 $("parent-link").textContent = D.parentLabel || "← YOLO11n 全体";
 $("head-nav").innerHTML = [
-  { pose: false, label: "Detect Head", file: "yolo11n_detect_head_viz.html" },
-  { pose: true, label: "Pose Head", file: "yolo11n_pose_head_viz.html" },
-].map(h => `<a href="${h.file}" class="${h.pose === IS_POSE ? "active" : ""}">${h.label}</a>`).join("");
+  { type: "detect", label: "Detect Head", file: "yolo11n_detect_head_viz.html" },
+  { type: "seg", label: "Segment Head", file: "yolo11n_segment_head_viz.html" },
+  { type: "pose", label: "Pose Head", file: "yolo11n_pose_head_viz.html" },
+].map(h => `<a href="${h.file}" class="${h.type === (D.headType || "detect") ? "active" : ""}">${h.label}</a>`).join("");
 $("thumb-size").value = String(thumbSize);
 $("thumb-val").textContent = thumbSize + "px";
 if (IS_POSE) {

@@ -61,6 +61,14 @@ if __name__ == "__main__":
             ["app.js"],
             {"/*__HEAD_DATA__*/": DATA / "detect_data.json"},
         )
+    if (DATA / "segment_head_data.json").exists():
+        build_page(
+            "yolo11n_segment_head_viz.html",
+            "YOLO11n-seg Segment Head — 各中間層の可視化",
+            "detect",
+            ["app.js"],
+            {"/*__HEAD_DATA__*/": DATA / "segment_head_data.json"},
+        )
     if (DATA / "pose_head_data.json").exists():
         build_page(
             "yolo11n_pose_head_viz.html",
