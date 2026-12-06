@@ -24,8 +24,9 @@ const CAM_STAGES = new Set([
   ...(IS_SEG ? PROTO_IDS : []),
 ]);
 
-let selScale = IS_SEG ? 0 : 2, selStage = IS_POSE ? "kpt" : IS_SEG ? "proto_cv3" : "cv3_2", selCls = null, selInst = 0, showAllProtos = false, mode = "sel", showHeat = false;
+let selScale = IS_SEG ? 0 : 2, selStage = IS_POSE ? "kpt" : IS_SEG ? "proto_cv3" : "cv3_2", selFn = null, selCls = null, selInst = 0, showAllProtos = false, mode = "sel", showHeat = false;
 let thumbSize = IS_SEG ? 32 : IS_POSE ? 36 : 44;
+const expandedStages = new Set();
 
 const curScale = () => D.scales[selScale];
 const clsData = () => selCls === null ? null : D.classes[String(selCls)] || null;
@@ -36,6 +37,28 @@ const stageFam = sid => sid === "in" ? "structure"
   : (sid === "dfl" || sid.startsWith("proto_")) ? "router"
   : sid.startsWith("cv2") ? "ff"
   : sid.startsWith("cv4") ? "attention" : "conv";
+const fnListOf = (s, sid) => (D.scales[s].stages[sid] && D.scales[s].stages[sid].funcs) || [];
+const tup = a => "(" + a.join(",") + ")";
+function fnResolved(s, sid, k) {
+  const st = D.scales[s].stages[sid], fn = st && st.funcs && st.funcs[k];
+  if (!fn) return null;
+  if (fn.sameAsStage) {
+    return {
+      ...fn,
+      mean: st.mean,
+      ch: st.ch.slice(0, 4).map(c => ({ idx: c.idx, img: st.chPool[String(c.idx)] })),
+      stats: st.stats,
+    };
+  }
+  return fn;
+}
+function activeMapSrc() {
+  if (selFn !== null && selStage !== "out") {
+    const fd = fnResolved(selScale, selStage, selFn);
+    if (fd && fd.mean) return fd.mean;
+  }
+  return stageMapSrc(selScale, selStage);
+}
 
 function stageMapSrc(s, sid) {
   const st = D.scales[s].stages[sid], cd = clsData();
@@ -75,10 +98,16 @@ function renderQuickBar() {
 /* ================= 左ペイン: SVG 構造図 ================= */
 const svgThumb = {};
 let geo = null, zoom = 1;
+const FN_HEAD = 22, FN_H = 34, FN_GAP = 10, FN_PAD = 8;
 function nodeDims() {
   const minW = IS_SEG ? 182 : IS_POSE ? 182 : 204;
   if (thumbSize <= 48) return { nw: Math.max(minW, thumbSize + (IS_SEG ? 142 : IS_POSE ? 136 : 150)), nh: Math.max(54, thumbSize + 20), gapY: 16, stack: false };
   return { nw: Math.max(minW, thumbSize + 26), nh: 22 + thumbSize + 22, gapY: 16, stack: true };
+}
+function stageBoxHeight(sid, nh) {
+  const fns = fnListOf(selScale, sid);
+  if (expandedStages.has(sid) && fns.length) return FN_HEAD + fns.length * FN_H + (fns.length - 1) * FN_GAP + FN_PAD;
+  return nh;
 }
 function layout() {
   const { nw, nh, gapY } = nodeDims(), colGap = IS_SEG ? 24 : IS_POSE ? 32 : 44, padX = 18, topY = 26;
@@ -89,13 +118,19 @@ function layout() {
   const inCx = IS_SEG ? (colX[0] + colX[2] + nw) / 2 : midCx;
   box.in = { x: inCx - inW / 2, y: topY, w: inW, h: nh, cx: inCx };
   const branchTop = box.in.y + nh + 56;
+  const colBot = [];
   cols.forEach((ids, c) => {
-    ids.forEach((id, k) => { box[id] = { x: colX[c], y: branchTop + k * (nh + gapY), w: nw, h: nh, cx: colX[c] + nw / 2 }; });
+    let y = branchTop;
+    ids.forEach(id => {
+      const h = stageBoxHeight(id, nh);
+      box[id] = { x: colX[c], y, w: nw, h, cx: colX[c] + nw / 2 };
+      y += h + gapY;
+    });
+    colBot.push(y - gapY);
   });
-  const maxRows = Math.max(...cols.map(c => c.length));
-  const outY = branchTop + maxRows * (nh + gapY) + 18, outW = Math.max(nw + 84, 290), outH = 58;
+  const outY = Math.max(...colBot) + 34, outW = Math.max(nw + 84, 290), outH = 58;
   box.out = { x: midCx - outW / 2, y: outY, w: outW, h: outH, cx: midCx };
-  return { box, branchTop, colX, nw, nh, gapY, W: totalW, H: outY + outH + 22 };
+  return { box, branchTop, colX, colBot, nw, nh, gapY, W: totalW, H: outY + outH + 22 };
 }
 function renderDiagram() {
   geo = layout();
@@ -121,7 +156,7 @@ function renderDiagram() {
   const splitY = G.box.in.y + G.box.in.h + 14;
   const line = (a, b) => `<path class="edge" d="M${a.cx},${a.y + a.h} L${b.cx},${b.y - 2}" marker-end="url(#ar)"/>`;
   cols.forEach((col, ci) => {
-    const ch = col.ids.length * G.nh + (col.ids.length - 1) * G.gapY;
+    const ch = G.colBot[ci] - G.branchTop;
     s += `<rect class="group-box" x="${G.colX[ci] - 10}" y="${G.branchTop - 10}" width="${G.nw + 20}" height="${ch + 20}" rx="9"/>`;
     s += `<text class="col-title" x="${col.tx}" y="${G.branchTop - 15}" text-anchor="${col.align}">${col.title}</text>`;
     const first = G.box[col.ids[0]], last = G.box[col.ids[col.ids.length - 1]];
@@ -138,17 +173,38 @@ function renderDiagram() {
   });
 
   for (const sid of D.stageOrder) {
-    const st = sc.stages[sid], b = G.box[sid], lit = selStage === sid ? " lit" : "";
+    const st = sc.stages[sid], b = G.box[sid], fns = st.funcs || [];
+    if (expandedStages.has(sid) && fns.length) {
+      const litOuter = selStage === sid && selFn === null ? " lit" : "";
+      s += `<g class="fam-${stageFam(sid)}"><rect class="fn-outer${litOuter}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="7" data-st="${sid}"/>`;
+      s += `<text class="fn-head" x="${b.x + 8}" y="${b.y + 15}" data-st="${sid}">${esc(st.title)}</text>`;
+      s += `<text class="fn-close" data-exp-st="${sid}" x="${b.x + b.w - 7}" y="${b.y + 15}" text-anchor="end" title="折りたたむ">⊟</text></g>`;
+      const pad = 7, fw = b.w - pad * 2, fx = b.x + pad;
+      fns.forEach((fn, k) => {
+        const fy = b.y + FN_HEAD + k * (FN_H + FN_GAP), litFn = selStage === sid && selFn === k ? " lit" : "";
+        const fd = fnResolved(selScale, sid, k), ftk = `fn:${selScale}:${sid}:${k}`;
+        if (k > 0) s += `<path class="edge" d="M${b.cx},${fy - FN_GAP} L${b.cx},${fy - 2}" marker-end="url(#ar)"/>`;
+        s += `<g class="node fn-node fam-${fn.fam || "structure"}${litFn}" data-st="${sid}" data-fn="${k}"><title>${esc(fn.op + " — " + fn.code)}</title>`;
+        s += `<rect class="face" x="${fx}" y="${fy}" width="${fw}" height="${FN_H}" rx="5"/>`;
+        const ts = 24, tx = fx + (5 + ts + 5 + fw - 4) / 2;
+        s += `<image data-fn-thumb="${sid}:${k}" x="${fx + 5}" y="${fy + 5}" width="${ts}" height="${ts}" href="${svgThumb[ftk] || fd.mean || BLANK_IMG}" preserveAspectRatio="none"/>`;
+        s += `<text class="fn-label" x="${tx}" y="${fy + 14}" text-anchor="middle">${esc(fn.label)}</text>`;
+        s += `<text class="fn-shape" x="${tx}" y="${fy + 27}" text-anchor="middle">${esc(tup(fn.outShape))}</text></g>`;
+      });
+      continue;
+    }
+    const lit = selStage === sid && selFn === null ? " lit" : "";
     const tk = stageThumbKey(selScale, sid), src = stageMapSrc(selScale, sid);
     const subTxt = `${st.C}ch · ${st.H}×${st.W}${st.params ? ` · ${fmt(st.params)}p` : ""}`;
-    s += `<g class="node fam-${stageFam(sid)}${lit}" data-st="${sid}"><title>${esc(st.title)} (${esc(st.op)})</title>`;
+    s += `<g class="node fam-${stageFam(sid)}${lit}" data-st="${sid}"><title>${esc(st.title)} (${esc(st.op)})${fns.length ? " — ダブルクリックで PyTorch 関数に展開" : ""}</title>`;
     s += `<rect class="face" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6"/>`;
+    if (fns.length) s += `<text class="exp" data-exp-st="${sid}" x="${b.x + b.w - 6}" y="${b.y + 13}" text-anchor="end" title="PyTorch 関数（${fns.length} 個）に展開">⊞</text>`;
     if (stack) {
       s += `<text class="label" x="${b.cx}" y="${b.y + 15}" text-anchor="middle">${esc(st.title)}</text>`;
       s += `<image data-thumb="${sid}" x="${b.cx - thumbSize / 2}" y="${b.y + 21}" width="${thumbSize}" height="${thumbSize}" href="${svgThumb[tk] || src}" preserveAspectRatio="none"/>`;
       s += `<text class="sub-l" x="${b.cx}" y="${b.y + 21 + thumbSize + 15}" text-anchor="middle">${esc(subTxt)}</text>`;
     } else {
-      const ty = b.y + (b.h - thumbSize) / 2, tx = b.x + (8 + thumbSize + 8 + b.w - 6) / 2, cy = b.y + b.h / 2;
+      const ty = b.y + (b.h - thumbSize) / 2, tx = b.x + (8 + thumbSize + 6 + b.w - (fns.length ? 16 : 6)) / 2, cy = b.y + b.h / 2;
       s += `<image data-thumb="${sid}" x="${b.x + 8}" y="${ty}" width="${thumbSize}" height="${thumbSize}" href="${svgThumb[tk] || src}" preserveAspectRatio="none"/>`;
       s += `<text class="label" x="${tx}" y="${cy - 4}" text-anchor="middle">${esc(st.title)}</text>`;
       s += `<text class="sub-l" x="${tx}" y="${cy + 12}" text-anchor="middle">${esc(subTxt)}</text>`;
@@ -170,6 +226,9 @@ function renderDiagram() {
   const el = $("canvas");
   el.innerHTML = `<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${G.W} ${G.H}">${s}</svg>`;
   fit();
+  const expBtn = $("expand-all-fn");
+  expBtn.textContent = expandedStages.size ? "⊟ 関数を折りたたむ" : "⊞ 関数展開";
+  expBtn.classList.toggle("active", expandedStages.size > 0);
   for (const btn of $("scale-seg").querySelectorAll("button")) btn.classList.toggle("active", +btn.dataset.scale === selScale);
   const dc = $("diag-cls");
   if (cd) {
@@ -180,6 +239,10 @@ function renderDiagram() {
   for (const im of el.querySelectorAll("image[data-thumb]")) {
     const sid = im.dataset.thumb, src = stageMapSrc(selScale, sid), tk = stageThumbKey(selScale, sid);
     if (!svgThumb[tk]) colorURL(src).then(u => { if (stageMapSrc(selScale, sid) === src) { svgThumb[tk] = u; im.setAttribute("href", u); } });
+  }
+  for (const im of el.querySelectorAll("image[data-fn-thumb]")) {
+    const [sid, k] = im.dataset.fnThumb.split(":"), fd = fnResolved(selScale, sid, +k), ftk = `fn:${selScale}:${sid}:${k}`;
+    if (fd && fd.mean && !svgThumb[ftk]) colorURL(fd.mean).then(u => { svgThumb[ftk] = u; im.setAttribute("href", u); });
   }
 }
 function fit() {
@@ -263,10 +326,45 @@ function renderValues() {
       : `Box 枝 ${fmt(sc.boxParams)}p / Class 枝 ${fmt(sc.clsParams)}p`;
   const card = `<div class="input-card"><div class="card-head"><span class="card-title">${cardTitle}</span><span class="card-shape">${sc.name}</span></div>
     <canvas id="in-canvas" width="640" height="640"></canvas>
-    <div class="mini-row"><button type="button" class="mini${showHeat && !isOut ? "" : " active"}" data-heat="0">入力と検出</button>${!isOut ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">この層の反応を重ねる</button>` : ""}</div>
+    <div class="mini-row"><button type="button" class="mini${showHeat && !isOut ? "" : " active"}" data-heat="0">入力と検出</button>${!isOut ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">${selFn !== null ? "この関数の反応を重ねる" : "この層の反応を重ねる"}</button>` : ""}</div>
     <div class="tip">${esc(D.source)} · 元 ${D.orig[0]}×${D.orig[1]}<br>${sc.name} (${sc.H}×${sc.W} · ${sc.role})<br>${branchInfo}</div></div>`;
-  body.innerHTML = `<div class="val-layout">${card}<div class="detail">${isOut ? outDetail() : stageDetail(sc, selStage)}</div></div>`;
+  const detailHtml = isOut ? outDetail() : (selFn !== null && fnResolved(selScale, selStage, selFn) ? fnDetail(sc, selStage, selFn) : stageDetail(sc, selStage));
+  body.innerHTML = `<div class="val-layout">${card}<div class="detail">${detailHtml}</div></div>`;
   fillValues();
+}
+
+function renderFnStrip(sc, sid) {
+  const fns = (sc.stages[sid] && sc.stages[sid].funcs) || [];
+  if (!fns.length) return "";
+  const isExp = expandedStages.has(sid);
+  const chips = fns.map((fn, k) => `<button type="button" class="fn-chip fam-${fn.fam || "structure"}${selFn === k ? " active" : ""}" data-pick-fn="${k}" title="${esc(fn.code)}">${k + 1}. ${esc(fn.label)}</button>`).join(`<span class="arr">→</span>`);
+  return `<div class="fn-strip"><span class="lbl">PyTorch 関数 (${fns.length}):</span>${chips}<button type="button" class="act-btn" data-exp-st="${sid}" style="margin-left:auto">${isExp ? "⊟ 左図を折りたたむ" : "⊞ 左図で展開"}</button></div>`;
+}
+
+function fnDetail(sc, sid, k) {
+  const st = sc.stages[sid], fd = fnResolved(selScale, sid, k), fns = st.funcs || [];
+  let d = `<div class="hdr fam-${fd.fam || "structure"}"><span class="badge">${sc.name} · ${esc(st.title)} → ${esc(fd.op)}</span><span class="spec">${esc(fd.mod)}</span><button type="button" class="act-btn" data-fn-back="1">↑ ${esc(st.title)} 全体に戻る</button></div>`;
+  d += renderFnStrip(sc, sid);
+  d += `<div class="formula">モジュール: ${esc(fd.path)}${fd.weights ? ` · ${esc(fd.weights)}` : ""} · ${tup(fd.inShape)} → ${tup(fd.outShape)}${fd.params ? ` · ${fmt(fd.params)} params` : ""}</div>`;
+  d += `<div class="codeline">${hl(fd.code)}</div>`;
+  d += `<p class="desc">${esc(fd.desc)}</p>`;
+  d += `<div class="sec">${esc(fd.op)} の実際の出力 ${tup(fd.outShape)}（クリックで他の関数ステップと比較）</div><div class="tensors">`;
+  d += `<div class="tbox"><div class="t">${esc(fd.op)} 出力マップ</div>${canv(`data-fn-main="1"`, 136)}</div>`;
+  d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-fn-ov="1"`, 136)}</div>`;
+  if (fd.stats) d += `<div class="tbox dfl">${histSVG(fd.stats, "この関数出力の値の分布（橙線 = 0）")}</div>`;
+  (fd.ch || []).forEach((c, ci) => { d += `<div class="tbox"><div class="t">ch ${c.idx}</div>${canv(`data-fn-ch="${ci}"`, 84)}</div>`; });
+  d += `</div>`;
+  if (fns.length > 1) {
+    d += `<div class="sec">${esc(st.title)} 内の全 PyTorch 関数ステップ比較（行クリックで切替）</div>`;
+    d += `<table class="fn-tbl"><thead><tr><th>#</th><th>PyTorch 関数</th><th>入力 → 出力</th><th>params</th><th>min / mean / max (std)</th></tr></thead><tbody>`;
+    fns.forEach((f, fi) => {
+      const r = fnResolved(selScale, sid, fi), stt = r.stats;
+      const stTxt = stt ? `${stt.min} / ${stt.mean} / ${stt.max} (${stt.std})` : "-";
+      d += `<tr class="fn-row${fi === k ? " active" : ""}" data-pick-fn="${fi}"><td>${fi + 1}</td><td><b>${esc(f.label)}</b></td><td>${tup(f.inShape)} → ${tup(f.outShape)}</td><td>${f.params ? fmt(f.params) : "0"}</td><td>${stTxt}</td></tr>`;
+    });
+    d += `</tbody></table>`;
+  }
+  return d;
 }
 
 function stageDetail(sc, sid) {
@@ -275,6 +373,7 @@ function stageDetail(sc, sid) {
   d += `<div class="formula">モジュール: ${esc(st.path)} · 出力 (1,${st.C},${st.H},${st.W})${st.params ? ` · ${fmt(st.params)} params` : ""}</div>`;
   d += `<div class="codeline">${hl(st.code)}</div>`;
   d += `<p class="desc">${esc(st.desc)}</p>`;
+  d += renderFnStrip(sc, sid);
 
   // ---- Pose Head: Kpts Decode (17 関節) ----
   if (IS_POSE && sid === "kpt") {
@@ -471,10 +570,17 @@ async function fillValues() {
   };
   const ic = $("in-canvas");
   if (ic) {
-    if (showHeat && selStage !== "out") overlay(ic, stageMapSrc(selScale, selStage), 0.72).then(g => drawTarget(g, 1, 2, false, !IS_SEG));
+    if (showHeat && selStage !== "out") overlay(ic, activeMapSrc(), 0.72).then(g => drawTarget(g, 1, 2, false, !IS_SEG));
     else overlay(ic, null).then(g => drawTarget(g, 1, 4, true, true));
   }
-  if (selStage !== "out") {
+  if (selStage !== "out" && selFn !== null) {
+    const fd = fnResolved(selScale, selStage, selFn);
+    if (fd) {
+      for (const c of body.querySelectorAll("canvas[data-fn-main]")) colorized(fd.mean, c);
+      for (const c of body.querySelectorAll("canvas[data-fn-ov]")) overlay(c, fd.mean, 0.72, 320).then(g => drawTarget(g, 0.5, 1.8, false, !IS_SEG));
+      for (const c of body.querySelectorAll("canvas[data-fn-ch]")) { const item = fd.ch[+c.dataset.fnCh]; if (item && item.img) colorized(item.img, c); }
+    }
+  } else if (selStage !== "out") {
     const st = sc.stages[selStage], mainSrc = stageMapSrc(selScale, selStage);
     for (const c of body.querySelectorAll("canvas[data-st-main]")) colorized(mainSrc, c);
     for (const c of body.querySelectorAll("canvas[data-st-ov]")) overlay(c, mainSrc, 0.72, 320).then(g => drawTarget(g, 0.5, 1.8, false, !IS_SEG));
@@ -545,9 +651,23 @@ function strip() {
   const sc = curScale(), el = $("calc-strip");
   if (selStage === "out") { el.innerHTML = `${HEAD_NAME} 出力 · (${OUT_SHAPE.join(", ")}) <span class="m">· P3 (6400) + P4 (1600) + P5 (400) → NMS · 合計 ${fmt(D.detectParams)} params</span>`; return; }
   const st = sc.stages[selStage];
+  if (selFn !== null) {
+    const fd = fnResolved(selScale, selStage, selFn);
+    if (fd) {
+      el.innerHTML = `${sc.name} · ${esc(st.title)} → <b>${esc(fd.op)}</b> <span class="m">· ${esc(fd.code)} · ${tup(fd.inShape)} → ${tup(fd.outShape)}${fd.params ? ` · ${fmt(fd.params)} params` : ""}</span>`;
+      return;
+    }
+  }
   el.innerHTML = `${sc.name} · ${esc(st.title)} <span class="m">· ${esc(st.path)} · ${esc(st.op)} · → (1,${st.C},${st.H},${st.W})${st.params ? ` · ${fmt(st.params)} params` : ""}</span>`;
 }
 function renderAll() { renderDiagram(); renderValues(); strip(); }
+function toggleExpandStage(sid, want) {
+  if (!fnListOf(selScale, sid).length) return;
+  const open = want ?? !expandedStages.has(sid);
+  if (open) expandedStages.add(sid);
+  else { expandedStages.delete(sid); if (selStage === sid) selFn = null; }
+  renderAll();
+}
 function setClass(val) {
   selCls = val === "" || val === null || val === undefined ? null : +val;
   selInst = 0;
@@ -557,17 +677,36 @@ const clsPicker = createClassPicker(IS_POSE
   ? { getData: () => D, getSelected: () => selCls, getClassInfo: cid => D.classes[String(cid)], onSelect: setClass, itemLabel: "関節", unitSuffix: "点", idPrefix: "", allLabel: "全関節" }
   : { getData: () => D, getSelected: () => selCls, getClassInfo: cid => D.classes[String(cid)], onSelect: setClass });
 
-$("canvas").addEventListener("click", e => { const n = e.target.closest(".node[data-st]"); if (n) { selStage = n.dataset.st; mode = "sel"; renderAll(); } });
+$("canvas").addEventListener("click", e => {
+  const ex = e.target.closest("[data-exp-st]"); if (ex) { toggleExpandStage(ex.dataset.expSt); return; }
+  const fn = e.target.closest(".fn-node[data-st][data-fn]");
+  if (fn) { selStage = fn.dataset.st; selFn = +fn.dataset.fn; mode = "sel"; renderAll(); return; }
+  const n = e.target.closest("[data-st]");
+  if (n) { selStage = n.dataset.st; selFn = null; mode = "sel"; renderAll(); }
+});
+$("canvas").addEventListener("dblclick", e => {
+  if (e.target.closest("[data-exp-st], .fn-node")) return;
+  const n = e.target.closest(".node[data-st], .fn-outer[data-st]");
+  if (n) toggleExpandStage(n.dataset.st);
+});
+$("expand-all-fn").onclick = () => {
+  if (expandedStages.size) { expandedStages.clear(); selFn = null; }
+  else { for (const sid of D.stageOrder) if (fnListOf(selScale, sid).length) expandedStages.add(sid); }
+  renderAll();
+};
 $("scale-seg").addEventListener("click", e => { const b = e.target.closest("button[data-scale]"); if (b) { selScale = +b.dataset.scale; renderAll(); } });
 $("thumb-size").addEventListener("input", e => { thumbSize = +e.target.value; $("thumb-val").textContent = thumbSize + "px"; renderDiagram(); });
 $("val-body").addEventListener("click", e => {
+  const ex = e.target.closest("[data-exp-st]"); if (ex) { toggleExpandStage(ex.dataset.expSt); return; }
+  const pf = e.target.closest("[data-pick-fn]"); if (pf) { selFn = +pf.dataset.pickFn; expandedStages.add(selStage); renderAll(); return; }
+  const fb = e.target.closest("[data-fn-back]"); if (fb) { selFn = null; renderAll(); return; }
   const h = e.target.closest("[data-heat]"); if (h) { showHeat = h.dataset.heat === "1"; renderValues(); return; }
   const op = e.target.closest("[data-open-picker]"); if (op) { clsPicker.toggle(true); return; }
   const sc = e.target.closest("[data-set-cls]"); if (sc) { setClass(sc.dataset.setCls); return; }
   const pk = e.target.closest("[data-pick-cls]"); if (pk) { const cid = +pk.dataset.pickCls; setClass(selCls === cid ? null : cid); return; }
   const ins = e.target.closest("[data-inst]"); if (ins) { selInst = +ins.dataset.inst; renderValues(); return; }
   const tp = e.target.closest("[data-toggle-protos]"); if (tp) { showAllProtos = !showAllProtos; renderValues(); return; }
-  const jp = e.target.closest("[data-jump]"); if (jp) { const [s, sid] = jp.dataset.jump.split(","); selScale = +s; selStage = sid; mode = "sel"; renderAll(); }
+  const jp = e.target.closest("[data-jump]"); if (jp) { const [s, sid] = jp.dataset.jump.split(","); selScale = +s; selStage = sid; selFn = null; mode = "sel"; renderAll(); }
 });
 $("mode-sel").onclick = () => { mode = "sel"; renderValues(); };
 $("mode-branch").onclick = () => { mode = "branch"; renderValues(); };
@@ -577,10 +716,19 @@ addEventListener("keydown", e => {
   if (e.key === "1" || e.key === "2" || e.key === "3") { selScale = +e.key - 1; renderAll(); return; }
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
+    const d = e.key === "ArrowDown" ? 1 : -1;
+    const fns = selStage !== "out" && expandedStages.has(selStage) ? fnListOf(selScale, selStage) : [];
+    if (fns.length) {
+      const nextFn = selFn === null ? (d > 0 ? 0 : -1) : selFn + d;
+      if (nextFn >= 0 && nextFn < fns.length) { selFn = nextFn; renderAll(); return; }
+      if (selFn !== null && nextFn < 0) { selFn = null; renderAll(); return; }
+    }
     const idx = NAV_ORDER.indexOf(selStage);
-    selStage = NAV_ORDER[Math.max(0, Math.min(NAV_ORDER.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)))];
+    selStage = NAV_ORDER[Math.max(0, Math.min(NAV_ORDER.length - 1, idx + d))];
+    selFn = null;
     renderAll();
   }
+  if (e.key === "Enter" && selStage !== "out") toggleExpandStage(selStage);
 });
 
 $("head-title").textContent = D.title || "YOLO11n Detect Head";

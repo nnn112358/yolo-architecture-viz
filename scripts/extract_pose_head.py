@@ -11,7 +11,10 @@ import json, pathlib, sys
 import numpy as np, torch, ultralytics
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from common import REPO_ROOT, decode_detections, jpg, load_model_and_sample, png_cam, png_gray, run_layers
+from common import (
+    REPO_ROOT, decode_detections, funcs_conv, funcs_conv2d, funcs_dfl, funcs_kpts_decode, funcs_sigmoid,
+    jpg, load_model_and_sample, png_cam, png_gray, run_layers,
+)
 
 COCO_KPTS = [
     "鼻", "左目", "右目", "左耳", "右耳", "左肩", "右肩", "左肘", "右肘",
@@ -237,6 +240,20 @@ with torch.no_grad():
             )
             for k in range(nk_pts)
         ]
+        stages["cv2_0"]["funcs"] = funcs_conv(cv2_m[0], f, f"model.23.cv2.{s}.0", IN_NAMES[s])
+        stages["cv2_1"]["funcs"] = funcs_conv(cv2_m[1], b0, f"model.23.cv2.{s}.1", "b0")
+        stages["cv2_2"]["funcs"] = funcs_conv2d(cv2_m[2], b1, f"model.23.cv2.{s}.2", "b1", "64ch (4辺×16ビン) の生ロジットを出力する。")
+        stages["dfl"]["funcs"] = funcs_dfl(b2, det.dfl, stride)
+        stages["cv3_0_0"]["funcs"] = funcs_conv(cv3_m[0][0], f, f"model.23.cv3.{s}.0.0", IN_NAMES[s])
+        stages["cv3_0_1"]["funcs"] = funcs_conv(cv3_m[0][1], c00, f"model.23.cv3.{s}.0.1", "c0")
+        stages["cv3_1_0"]["funcs"] = funcs_conv(cv3_m[1][0], c01, f"model.23.cv3.{s}.1.0", "c1")
+        stages["cv3_1_1"]["funcs"] = funcs_conv(cv3_m[1][1], c10, f"model.23.cv3.{s}.1.1", "c2")
+        stages["cv3_2"]["funcs"] = funcs_conv2d(cv3_m[2], c11, f"model.23.cv3.{s}.2", "c3", "person 1ch 生ロジットを出力する。")
+        stages["sig"]["funcs"] = funcs_sigmoid(c2, nc)
+        stages["cv4_0"]["funcs"] = funcs_conv(cv4_m[0], f, f"model.23.cv4.{s}.0", IN_NAMES[s])
+        stages["cv4_1"]["funcs"] = funcs_conv(cv4_m[1], k0, f"model.23.cv4.{s}.1", "k0")
+        stages["cv4_2"]["funcs"] = funcs_conv2d(cv4_m[2], k1, f"model.23.cv4.{s}.2", "k1", "COCO 17 関節 × 3 = 51ch 生出力を出す。")
+        stages["kpt"]["funcs"] = funcs_kpts_decode(k2, stride)
 
         scales_data.append(dict(
             s=s, name=f"P{s+3}/{stride}", role=SCALE_ROLES[s], inName=IN_NAMES[s],

@@ -12,7 +12,10 @@ import json, pathlib, sys
 import cv2, numpy as np, torch, ultralytics
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from common import REPO_ROOT, b64, decode_detections, jpg, load_model_and_sample, png_cam, png_gray, run_layers
+from common import (
+    REPO_ROOT, b64, decode_detections, funcs_conv, funcs_conv2d, funcs_convt, funcs_dfl, funcs_sigmoid,
+    jpg, load_model_and_sample, png_cam, png_gray, run_layers,
+)
 
 OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else (REPO_ROOT / "data" / "segment_head_data.json"))
 OUT.parent.mkdir(parents=True, exist_ok=True)
@@ -112,6 +115,11 @@ with torch.no_grad():
             p_cv3, nparams(pr.cv3),
         ),
     }
+
+    proto_stages["proto_cv1"]["funcs"] = funcs_conv(pr.cv1, feats[0], "model.23.proto.cv1", "x16")
+    proto_stages["proto_up"]["funcs"] = funcs_convt(pr.upsample, p_cv1, "model.23.proto.upsample", "p0")
+    proto_stages["proto_cv2"]["funcs"] = funcs_conv(pr.cv2, p_up, "model.23.proto.cv2", "p1")
+    proto_stages["proto_cv3"]["funcs"] = funcs_conv(pr.cv3, p_cv2, "model.23.proto.cv3", "p2")
 
     seg_data = dict(
         nm=nm, H=PH, W=PW,
@@ -255,6 +263,19 @@ with torch.no_grad():
                  mean=r4(dfl_exp[k].mean()), max=r4(dfl_exp[k].max()))
             for k in range(4)
         ]
+        stages["cv2_0"]["funcs"] = funcs_conv(cv2_m[0], f, f"model.23.cv2.{s}.0", IN_NAMES[s])
+        stages["cv2_1"]["funcs"] = funcs_conv(cv2_m[1], b0, f"model.23.cv2.{s}.1", "b0")
+        stages["cv2_2"]["funcs"] = funcs_conv2d(cv2_m[2], b1, f"model.23.cv2.{s}.2", "b1", "64ch (4辺×16ビン) の生ロジットを出力する。")
+        stages["dfl"]["funcs"] = funcs_dfl(b2, det.dfl, stride)
+        stages["cv3_0_0"]["funcs"] = funcs_conv(cv3_m[0][0], f, f"model.23.cv3.{s}.0.0", IN_NAMES[s])
+        stages["cv3_0_1"]["funcs"] = funcs_conv(cv3_m[0][1], c00, f"model.23.cv3.{s}.0.1", "c0")
+        stages["cv3_1_0"]["funcs"] = funcs_conv(cv3_m[1][0], c01, f"model.23.cv3.{s}.1.0", "c1")
+        stages["cv3_1_1"]["funcs"] = funcs_conv(cv3_m[1][1], c10, f"model.23.cv3.{s}.1.1", "c2")
+        stages["cv3_2"]["funcs"] = funcs_conv2d(cv3_m[2], c11, f"model.23.cv3.{s}.2", "c3", "COCO 80 クラスの生ロジットを出力する。")
+        stages["sig"]["funcs"] = funcs_sigmoid(c2, nc)
+        stages["cv4_0"]["funcs"] = funcs_conv(cv4_m[0], f, f"model.23.cv4.{s}.0", IN_NAMES[s])
+        stages["cv4_1"]["funcs"] = funcs_conv(cv4_m[1], m0, f"model.23.cv4.{s}.1", "m0")
+        stages["cv4_2"]["funcs"] = funcs_conv2d(cv4_m[2], m1, f"model.23.cv4.{s}.2", "m1", f"{nm}ch マスク係数（正＝強調、負＝打ち消し）を出力する。")
 
         scales_data.append(dict(
             s=s, name=f"P{s+3}/{stride}", role=SCALE_ROLES[s], inName=IN_NAMES[s],

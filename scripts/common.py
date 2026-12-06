@@ -179,3 +179,223 @@ def decode_detections(pred, names, nc=None, conf_thres=0.25, iou_thres=0.7, keep
     det_cls = list(dict.fromkeys(b["cls"] for b in boxes))
     class_order = det_cls + [int(c) for c in torch.argsort(-cls_max).tolist() if int(c) not in det_cls]
     return pred, scores, cls_max, cands, boxes, class_order
+
+
+def _r4(v):
+    return float(f"{float(v):.4g}")
+
+
+def tensor_stats(a):
+    a = np.asarray(a, np.float32)
+    h, e = np.histogram(a, 24)
+    return dict(min=_r4(a.min()), max=_r4(a.max()), mean=_r4(a.mean()), std=_r4(a.std()),
+                hist=h.tolist(), range=[_r4(e[0]), _r4(e[-1])])
+
+
+def _pack_fn_tensor(t, max_mean=64, max_ch=48, same_as_stage=False):
+    """関数単位の中間テンソル（(1, C, H, W) または (C, H, W)）を可視化データにまとめる。"""
+    if same_as_stage:
+        return dict(sameAsStage=True)
+    a = t[0].detach().float().numpy() if t.ndim == 4 else t.detach().float().numpy()
+    if a.ndim == 4:  # e.g. (4, 16, H, W) -> flatten leading dims
+        a = a.reshape(-1, a.shape[-2], a.shape[-1])
+    C, H, W = a.shape
+    std = a.reshape(C, -1).std(1)
+    top = np.argsort(-std)[:min(4, C)]
+    return dict(
+        mean=png_gray(np.abs(a).mean(0), min(H, max_mean)),
+        ch=[dict(idx=int(c), img=png_gray(a[int(c)], min(H, max_ch))) for c in top],
+        stats=tensor_stats(a),
+    )
+
+
+def _mod_params(m):
+    return int(sum(p.numel() for p in m.parameters()))
+
+
+def _wshape(m):
+    parts = []
+    for k, p in m.named_parameters(recurse=False):
+        parts.append(f"{k}:{tuple(p.shape)}")
+    return ", ".join(parts)
+
+
+def funcs_conv(mod, x_in, path, in_var="x"):
+    """Ultralytics Conv / DWConv を F.conv2d → F.batch_norm → F.silu の 3 関数に分解して実測する。"""
+    with torch.no_grad():
+        c = mod.conv
+        y0 = c(x_in)
+        y1 = mod.bn(y0)
+        y2 = mod.act(y1.clone())  # inplace=True で y1 を上書きしないよう clone()
+    k = c.kernel_size[0]
+    s = c.stride[0]
+    p = c.padding[0]
+    g = c.groups
+    args = [in_var, f"{path}.conv.weight"]
+    if s != 1:
+        args.append(f"stride={s}")
+    if p != 0:
+        args.append(f"padding={p}")
+    if g != 1:
+        args.append(f"groups={g}")
+    conv_kind = f"DWConv {k}×{k}" if g > 1 else f"Conv {k}×{k}"
+    return [
+        dict(
+            op="F.conv2d", label=f"F.conv2d ({k}×{k}{' dw' if g > 1 else ''})", fam="conv",
+            path=f"{path}.conv", mod=repr(c), weights=_wshape(c),
+            inShape=list(x_in.shape), outShape=list(y0.shape), params=_mod_params(c),
+            code=f"y0 = F.conv2d({', '.join(args)})",
+            desc=f"{conv_kind} 畳み込み（bias=False）。まだ BatchNorm や活性化を通っていない生の内積出力。",
+            **_pack_fn_tensor(y0),
+        ),
+        dict(
+            op="F.batch_norm", label="F.batch_norm", fam="structure",
+            path=f"{path}.bn", mod=f"BatchNorm2d({mod.bn.num_features}, eps={mod.bn.eps})", weights=_wshape(mod.bn),
+            inShape=list(y0.shape), outShape=list(y1.shape), params=_mod_params(mod.bn),
+            code=f"y1 = F.batch_norm(y0, {path}.bn.running_mean, {path}.bn.running_var, weight, bias, eps={mod.bn.eps})",
+            desc="チャンネルごとの平均・分散で正規化し、学習済みの γ (weight) と β (bias) でスケール・シフトする。負の値も含む。",
+            **_pack_fn_tensor(y1),
+        ),
+        dict(
+            op="F.silu", label="F.silu", fam="ff",
+            path=f"{path}.act", mod="SiLU()", weights="",
+            inShape=list(y1.shape), outShape=list(y2.shape), params=0,
+            code="y2 = F.silu(y1)  # y1 * torch.sigmoid(y1)",
+            desc="SiLU（Swish）活性化関数。負の領域を滑らかに 0 付近（最小 -0.278）へ押しつぶし、正の反応を通す。",
+            **_pack_fn_tensor(y2, same_as_stage=True),
+        ),
+    ]
+
+
+def funcs_conv2d(mod, x_in, path, in_var="x", desc_extra=""):
+    """単体の nn.Conv2d（BN・SiLU なし）を F.conv2d として記録する。"""
+    with torch.no_grad():
+        y = mod(x_in)
+    k = mod.kernel_size[0]
+    return [dict(
+        op="F.conv2d", label=f"F.conv2d ({k}×{k}, bias)", fam="conv",
+        path=path, mod=repr(mod), weights=_wshape(mod),
+        inShape=list(x_in.shape), outShape=list(y.shape), params=_mod_params(mod),
+        code=f"y = F.conv2d({in_var}, {path}.weight, {path}.bias)",
+        desc=f"最終射影の {k}×{k} 畳み込み（bias=True、BatchNorm・SiLU なし）。{desc_extra}",
+        **_pack_fn_tensor(y, same_as_stage=True),
+    )]
+
+
+def funcs_convt(mod, x_in, path, in_var="x"):
+    """nn.ConvTranspose2d を F.conv_transpose2d として記録する。"""
+    with torch.no_grad():
+        y = mod(x_in)
+    k, s = mod.kernel_size[0], mod.stride[0]
+    return [dict(
+        op="F.conv_transpose2d", label=f"F.conv_transpose2d ({k}×{k} s{s})", fam="conv",
+        path=path, mod=repr(mod), weights=_wshape(mod),
+        inShape=list(x_in.shape), outShape=list(y.shape), params=_mod_params(mod),
+        code=f"y = F.conv_transpose2d({in_var}, {path}.weight, {path}.bias, stride={s})",
+        desc=f"学習可能な転置畳み込みで縦横を {s} 倍（{x_in.shape[2]}×{x_in.shape[3]} → {y.shape[2]}×{y.shape[3]}）に拡大する。",
+        **_pack_fn_tensor(y, same_as_stage=True),
+    )]
+
+
+def funcs_dfl(b2, dfl_mod, stride):
+    """DFL（64ch → 4辺距離）を Tensor.view → Tensor.softmax → F.conv2d(固定重み 0..15) に分解する。"""
+    with torch.no_grad():
+        B, C, H, W = b2.shape
+        y0 = b2.view(B, 4, 16, H, W)
+        y1 = y0.softmax(dim=2)
+        bins = torch.arange(16, dtype=torch.float32).view(1, 1, 16, 1, 1)
+        y2 = (y1 * bins).sum(dim=2)
+        prob_peak = y1[0].max(dim=1).values  # (4, H, W) 各辺分布のピーク鋭さ
+    return [
+        dict(
+            op="Tensor.view", label="Tensor.view (4×16)", fam="structure",
+            path="model.23.dfl", mod="view(1, 4, 16, H, W)", weights="",
+            inShape=list(b2.shape), outShape=list(y0.shape), params=0,
+            code=f"y0 = b2.view(1, 4, 16, {H}, {W})  # 4 辺 × 16 段階ビン",
+            desc="64 チャンネルを「左・上・右・下の 4 辺 × 0〜15 の 16 ビン」の 5 次元テンソルに並べ替える（値そのものは不変）。",
+            **_pack_fn_tensor(b2),
+        ),
+        dict(
+            op="Tensor.softmax", label="Tensor.softmax (dim=2)", fam="attention",
+            path="model.23.dfl", mod="softmax(dim=2)", weights="",
+            inShape=list(y0.shape), outShape=list(y1.shape), params=0,
+            code="y1 = y0.softmax(dim=2)  # 16 ビンの確率分布 (合計=1)",
+            desc="各辺の 16 ビンを確率分布に変換する。マップは各辺分布の最大確率（ピークが鋭く確信が高いほど明るい）。",
+            mean=png_gray(prob_peak.mean(0).numpy(), min(H, 64)),
+            ch=[dict(idx=k, img=png_gray(prob_peak[k].numpy(), min(H, 48))) for k in range(4)],
+            stats=tensor_stats(y1.numpy()),
+        ),
+        dict(
+            op="F.conv2d", label="F.conv2d (固定重み 0..15)", fam="router",
+            path="model.23.dfl.conv", mod=repr(dfl_mod.conv), weights="weight:(1, 16, 1, 1) [0..15 固定]",
+            inShape=list(y1.shape), outShape=list(y2.shape), params=_mod_params(dfl_mod),
+            code=f"dist = F.conv2d(y1.transpose(1,2), weight=[0..15])  # ×{stride} で px",
+            desc=f"固定重み [0, 1, …, 15] との内積で各辺の期待値（マス単位の距離）を求める。stride={stride} 倍するとピクセル距離になる。",
+            **_pack_fn_tensor(y2, same_as_stage=True),
+        ),
+    ]
+
+
+def funcs_sigmoid(logits, nc):
+    """Class 枝の torch.sigmoid を関数レベルで記録する。"""
+    with torch.no_grad():
+        y = logits.sigmoid()
+    return [dict(
+        op="torch.sigmoid", label=f"torch.sigmoid ({nc}ch)", fam="output",
+        path="model.23 (post)", mod="torch.sigmoid", weights="",
+        inShape=list(logits.shape), outShape=list(y.shape), params=0,
+        code="probs = torch.sigmoid(logits)  # 1 / (1 + exp(-x))",
+        desc=f"{nc} クラスそれぞれの生ロジットを独立に 0〜1 の確信度に変換する（多ラベル対応のため softmax ではなく sigmoid）。",
+        **_pack_fn_tensor(y, same_as_stage=True),
+    )]
+
+
+def funcs_kpts_decode(k2, stride):
+    """Pose Head の kpts_decode (51ch → 17×(x,y,vis)) を PyTorch 関数レベルに分解して実測する。"""
+    with torch.no_grad():
+        B, C, H, W = k2.shape
+        y0 = k2.view(B, 17, 3, H, W)
+        gy, gx = torch.meshgrid(torch.arange(H, dtype=torch.float32), torch.arange(W, dtype=torch.float32), indexing="ij")
+        anc = torch.stack([gx, gy], dim=0).view(1, 1, 2, H, W)
+        xy_grid = y0[:, :, :2] * 2.0 + anc  # (1, 17, 2, H, W)  (anchor_points = gx+0.5, anc-0.5 = gx)
+        xy_px = xy_grid * float(stride)
+        vis = y0[:, :, 2].sigmoid()  # (1, 17, H, W)
+        xy_norm = torch.sqrt((y0[0, :, 0] * 2.0) ** 2 + (y0[0, :, 1] * 2.0) ** 2)  # (17, H, W) オフセット距離
+    return [
+        dict(
+            op="Tensor.view", label="Tensor.view (17×3)", fam="structure",
+            path="model.23.kpts_decode", mod=f"view(1, 17, 3, {H}, {W})", weights="",
+            inShape=list(k2.shape), outShape=list(y0.shape), params=0,
+            code=f"y0 = k2.view(1, 17, 3, {H}, {W})  # 17 関節 × (dx, dy, vis_logit)",
+            desc="51 チャンネルを COCO 17 関節 × 3 成分（x オフセット, y オフセット, 可視ロジット）に構造化する。",
+            **_pack_fn_tensor(k2),
+        ),
+        dict(
+            op="Tensor.mul / add", label="xy*2 + anchor - 0.5", fam="ff",
+            path="model.23.kpts_decode", mod="mul(2.0) + (anchors - 0.5)", weights=f"anchors:(2, {H*W})",
+            inShape=[B, 17, 2, H, W], outShape=list(xy_grid.shape), params=0,
+            code="xy_grid = y0[:, :, :2] * 2.0 + (anchors - 0.5)",
+            desc="予測オフセット (dx, dy) を 2 倍して各アンカー座標に足し、グリッド上の関節座標に変換する（マップはオフセット距離の大きさ）。",
+            mean=png_gray(xy_norm.mean(0).numpy(), min(H, 64)),
+            ch=[dict(idx=k, img=png_gray(xy_norm[k].numpy(), min(H, 48))) for k in [0, 5, 7, 9]],
+            stats=tensor_stats(xy_grid.numpy()),
+        ),
+        dict(
+            op="Tensor.mul", label=f"xy * stride ({stride})", fam="ff",
+            path="model.23.kpts_decode", mod=f"mul({stride})", weights=f"strides:(1, {H*W})",
+            inShape=list(xy_grid.shape), outShape=list(xy_px.shape), params=0,
+            code=f"xy_px = xy_grid * {stride}  # 640×640 画像座標へ変換",
+            desc=f"グリッド座標を stride={stride} 倍して 640×640 入力画像上のピクセル座標 (x, y) を得る。",
+            mean=png_gray(xy_px[0, :, 0].mean(0).numpy(), min(H, 64)),
+            ch=[dict(idx=k, img=png_gray(xy_px[0, k, 0].numpy(), min(H, 48))) for k in [0, 5, 7, 9]],
+            stats=tensor_stats(xy_px.numpy()),
+        ),
+        dict(
+            op="torch.sigmoid", label="torch.sigmoid (可視)", fam="output",
+            path="model.23.kpts_decode", mod="torch.sigmoid", weights="",
+            inShape=[B, 17, H, W], outShape=list(vis.shape), params=0,
+            code="vis = torch.sigmoid(y0[:, :, 2])  # 17 関節の可視確信度 (0〜1)",
+            desc="17 関節それぞれの可視性ロジットに Sigmoid を掛けて 0〜1 の信頼度に変換する（0.25 以上で骨格を描画）。",
+            **_pack_fn_tensor(vis, same_as_stage=True),
+        ),
+    ]

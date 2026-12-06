@@ -30,6 +30,28 @@
 .proto-grid .tbox .t { font-size: 9px; margin-bottom: 2px; }
 .dg .edge.shared { stroke-dasharray: 4 3; opacity: .75; }
 .dg .shared-pill { font: 600 9px var(--mono); fill: var(--router); }
+.dg .exp { font: 700 11px var(--mono); fill: var(--fam); opacity: .75; cursor: pointer; }
+.dg .exp:hover { opacity: 1; }
+.dg .fn-outer { fill: color-mix(in srgb, var(--pane-head) 78%, transparent); stroke: var(--fam); stroke-width: 1.3px; stroke-dasharray: 4 3; }
+.dg .fn-outer.lit { stroke: var(--accent-ink); stroke-width: 2px; fill: color-mix(in srgb, var(--accent-soft) 35%, var(--pane-head)); }
+.dg .fn-head { font: 700 9.5px var(--sans); fill: var(--fam); cursor: pointer; }
+.dg .fn-close { font: 700 10.5px var(--mono); fill: var(--muted); cursor: pointer; }
+.dg .fn-close:hover { fill: var(--router); }
+.dg .node.fn-node .face { fill: var(--surface); stroke-width: 1.4px; }
+.dg .node.fn-node.lit .face { fill: var(--accent-soft); stroke: var(--fg); stroke-width: 2px; }
+.dg .fn-label { font: 600 9.5px var(--mono); fill: var(--fg); }
+.dg .fn-shape { font: 8.5px var(--mono); fill: var(--muted); }
+.fn-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 5px; margin: 7px 0 9px; padding: 6px 8px; border-radius: 6px; background: var(--pane-head); border: 1px dashed var(--rule); }
+.fn-strip .arr { color: var(--muted); font: 600 10px var(--mono); }
+.fn-chip { display: inline-flex; align-items: center; gap: 4px; font: 600 10.5px var(--mono); padding: 2px 7px; border-radius: 5px; border: 1px solid color-mix(in srgb, var(--fam) 55%, var(--line)); background: var(--fam-soft); color: var(--fg); cursor: pointer; }
+.fn-chip:hover { filter: brightness(.95); }
+.fn-chip.active { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.fn-tbl { border-collapse: collapse; width: 100%; font: 10.5px/1.5 var(--mono); margin-top: 6px; }
+.fn-tbl th, .fn-tbl td { border-top: 1px solid var(--line); padding: 4px 6px; text-align: left; }
+.fn-tbl th { color: var(--muted); font-weight: 600; background: var(--pane-head); }
+.fn-tbl tr.fn-row { cursor: pointer; }
+.fn-tbl tr.fn-row:hover { background: var(--hot); }
+.fn-tbl tr.fn-row.active { background: var(--accent-soft); font-weight: 600; }
 .mat-wrap { overflow-x: auto; }
 .mat { border-collapse: collapse; width: 100%; font: 11px var(--sans); }
 .mat th, .mat td { border: 1px solid var(--line); padding: 6px 8px; vertical-align: middle; text-align: center; }
