@@ -62,6 +62,22 @@ MODELS = {
                "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
                "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Detect (DFLなし)"],
     ),
+    "yolo26_seg": dict(
+        id="yolo26_seg", title="YOLO26n-seg", task="seg", weights="yolo26n-seg.pt", out_html="yolo26_seg_viz.html", data_dir="data/yolo26_seg",
+        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
+        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
+               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
+               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
+               "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Segment26 Head"],
+    ),
+    "yolo26_pose": dict(
+        id="yolo26_pose", title="YOLO26n-pose", task="pose", weights="yolo26n-pose.pt", out_html="yolo26_pose_viz.html", data_dir="data/yolo26_pose",
+        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
+        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
+               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
+               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
+               "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Pose26 Head"],
+    ),
     "yolov8": dict(
         id="yolov8", title="YOLOv8n", task="detect", weights="yolov8n.pt", out_html="yolov8_viz.html", data_dir="data/yolov8",
         can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
@@ -69,6 +85,22 @@ MODELS = {
                "Conv · P5/32", "C2f", "SPPF · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
                "Upsample ×2", "Concat (+P3)", "C2f · 出力 P3", "Conv s2", "Concat (+N4)", "C2f · 出力 P4",
                "Conv s2", "Concat (+P5)", "C2f · 出力 P5", "Detect"],
+    ),
+    "yolov8_seg": dict(
+        id="yolov8_seg", title="YOLOv8n-seg", task="seg", weights="yolov8n-seg.pt", out_html="yolov8_seg_viz.html", data_dir="data/yolov8_seg",
+        can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
+        names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "Conv · P4/16", "C2f · P4",
+               "Conv · P5/32", "C2f", "SPPF · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
+               "Upsample ×2", "Concat (+P3)", "C2f · 出力 P3", "Conv s2", "Concat (+N4)", "C2f · 出力 P4",
+               "Conv s2", "Concat (+P5)", "C2f · 出力 P5", "Segment Head"],
+    ),
+    "yolov8_pose": dict(
+        id="yolov8_pose", title="YOLOv8n-pose", task="pose", weights="yolov8n-pose.pt", out_html="yolov8_pose_viz.html", data_dir="data/yolov8_pose",
+        can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
+        names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "Conv · P4/16", "C2f · P4",
+               "Conv · P5/32", "C2f", "SPPF · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
+               "Upsample ×2", "Concat (+P3)", "C2f · 出力 P3", "Conv s2", "Concat (+N4)", "C2f · 出力 P4",
+               "Conv s2", "Concat (+P5)", "C2f · 出力 P5", "Pose Head"],
     ),
     "yolov9": dict(
         id="yolov9", title="YOLOv9t", task="detect", weights="yolov9t.pt", out_html="yolov9_viz.html", data_dir="data/yolov9",
@@ -382,39 +414,49 @@ def funcs_sigmoid(logits, nc, head_idx=23):
     )]
 
 
-def funcs_kpts_decode(k2, stride):
+def funcs_kpts_decode(k2, stride, head_idx=23, direct_offset=False):
     """Pose Head の kpts_decode (51ch → 17×(x,y,vis)) を PyTorch 関数レベルに分解して実測する。"""
     with torch.no_grad():
         B, C, H, W = k2.shape
         y0 = k2.view(B, 17, 3, H, W)
         gy, gx = torch.meshgrid(torch.arange(H, dtype=torch.float32), torch.arange(W, dtype=torch.float32), indexing="ij")
-        anc = torch.stack([gx, gy], dim=0).view(1, 1, 2, H, W)
-        xy_grid = y0[:, :, :2] * 2.0 + anc  # (1, 17, 2, H, W)  (anchor_points = gx+0.5, anc-0.5 = gx)
+        if direct_offset:
+            anc = torch.stack([gx + 0.5, gy + 0.5], dim=0).view(1, 1, 2, H, W)
+            xy_grid = y0[:, :, :2] + anc
+            xy_norm = torch.sqrt(y0[0, :, 0] ** 2 + y0[0, :, 1] ** 2)
+            off_op, off_lbl, off_mod = "Tensor.add", "xy + anchor (Pose26)", "add(anchors)"
+            off_code = "xy_grid = y0[:, :, :2] + anchors  # Pose26 直接オフセット"
+            off_desc = "YOLO26 Pose26 は (dx, dy) を 2 倍せず直接アンカー中心座標に足してグリッド座標を得る（マップはオフセット距離の大きさ）。"
+        else:
+            anc = torch.stack([gx, gy], dim=0).view(1, 1, 2, H, W)
+            xy_grid = y0[:, :, :2] * 2.0 + anc
+            xy_norm = torch.sqrt((y0[0, :, 0] * 2.0) ** 2 + (y0[0, :, 1] * 2.0) ** 2)
+            off_op, off_lbl, off_mod = "Tensor.mul / add", "xy*2 + anchor - 0.5", "mul(2.0) + (anchors - 0.5)"
+            off_code = "xy_grid = y0[:, :, :2] * 2.0 + (anchors - 0.5)"
+            off_desc = "予測オフセット (dx, dy) を 2 倍して各アンカー座標に足し、グリッド上の関節座標に変換する（マップはオフセット距離の大きさ）。"
         xy_px = xy_grid * float(stride)
-        vis = y0[:, :, 2].sigmoid()  # (1, 17, H, W)
-        xy_norm = torch.sqrt((y0[0, :, 0] * 2.0) ** 2 + (y0[0, :, 1] * 2.0) ** 2)  # (17, H, W) オフセット距離
+        vis = y0[:, :, 2].sigmoid()
     return [
         dict(
             op="Tensor.view", label="Tensor.view (17×3)", fam="structure",
-            path="model.23.kpts_decode", mod=f"view(1, 17, 3, {H}, {W})", weights="",
+            path=f"model.{head_idx}.kpts_decode", mod=f"view(1, 17, 3, {H}, {W})", weights="",
             inShape=list(k2.shape), outShape=list(y0.shape), params=0,
             code=f"y0 = k2.view(1, 17, 3, {H}, {W})  # 17 関節 × (dx, dy, vis_logit)",
             desc="51 チャンネルを COCO 17 関節 × 3 成分（x オフセット, y オフセット, 可視ロジット）に構造化する。",
             **_pack_fn_tensor(k2),
         ),
         dict(
-            op="Tensor.mul / add", label="xy*2 + anchor - 0.5", fam="ff",
-            path="model.23.kpts_decode", mod="mul(2.0) + (anchors - 0.5)", weights=f"anchors:(2, {H*W})",
+            op=off_op, label=off_lbl, fam="ff",
+            path=f"model.{head_idx}.kpts_decode", mod=off_mod, weights=f"anchors:(2, {H*W})",
             inShape=[B, 17, 2, H, W], outShape=list(xy_grid.shape), params=0,
-            code="xy_grid = y0[:, :, :2] * 2.0 + (anchors - 0.5)",
-            desc="予測オフセット (dx, dy) を 2 倍して各アンカー座標に足し、グリッド上の関節座標に変換する（マップはオフセット距離の大きさ）。",
+            code=off_code, desc=off_desc,
             mean=png_gray(xy_norm.mean(0).numpy(), min(H, 64)),
             ch=[dict(idx=k, img=png_gray(xy_norm[k].numpy(), min(H, 48))) for k in [0, 5, 7, 9]],
             stats=tensor_stats(xy_grid.numpy()),
         ),
         dict(
             op="Tensor.mul", label=f"xy * stride ({stride})", fam="ff",
-            path="model.23.kpts_decode", mod=f"mul({stride})", weights=f"strides:(1, {H*W})",
+            path=f"model.{head_idx}.kpts_decode", mod=f"mul({stride})", weights=f"strides:(1, {H*W})",
             inShape=list(xy_grid.shape), outShape=list(xy_px.shape), params=0,
             code=f"xy_px = xy_grid * {stride}  # 640×640 画像座標へ変換",
             desc=f"グリッド座標を stride={stride} 倍して 640×640 入力画像上のピクセル座標 (x, y) を得る。",
@@ -424,7 +466,7 @@ def funcs_kpts_decode(k2, stride):
         ),
         dict(
             op="torch.sigmoid", label="torch.sigmoid (可視)", fam="output",
-            path="model.23.kpts_decode", mod="torch.sigmoid", weights="",
+            path=f"model.{head_idx}.kpts_decode", mod="torch.sigmoid", weights="",
             inShape=[B, 17, H, W], outShape=list(vis.shape), params=0,
             code="vis = torch.sigmoid(y0[:, :, 2])  # 17 関節の可視確信度 (0〜1)",
             desc="17 関節それぞれの可視性ロジットに Sigmoid を掛けて 0〜1 の信頼度に変換する（0.25 以上で骨格を描画）。",

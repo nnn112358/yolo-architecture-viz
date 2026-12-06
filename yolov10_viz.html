@@ -655,7 +655,7 @@ const FAM = {
   SPPF: "router", SPPELAN: "router",
   C2PSA: "attention", PSA: "attention",
   Upsample: "structure", Concat: "structure",
-  Detect: "output", v10Detect: "output", Segment: "output", Pose: "output",
+  Detect: "output", v10Detect: "output", Segment: "output", Segment26: "output", Pose: "output", Pose26: "output",
 };
 const famOf = i => i < 0 ? "structure" : (FAM[typ(i)] || "structure");
 const COL = i => META.colOf[i];
@@ -668,21 +668,29 @@ const ATTN_LAYER = META.attnLayer;
 const REG_MAX = META.regMax;
 const MODEL_LINKS = [
   { id: "yolov8", label: "v8", file: "yolov8_viz.html", title: "YOLOv8n" },
+  { id: "yolov8_seg", label: "v8-seg", file: "yolov8_seg_viz.html", title: "YOLOv8n-seg" },
+  { id: "yolov8_pose", label: "v8-pose", file: "yolov8_pose_viz.html", title: "YOLOv8n-pose" },
   { id: "yolov9", label: "v9", file: "yolov9_viz.html", title: "YOLOv9t" },
   { id: "yolov10", label: "v10", file: "yolov10_viz.html", title: "YOLOv10n" },
   { id: "yolo11", label: "11", file: "yolo11_viz.html", title: "YOLO11n" },
   { id: "yolo11_seg", label: "11-seg", file: "yolo11_seg_viz.html", title: "YOLO11n-seg" },
   { id: "yolo11_pose", label: "11-pose", file: "yolo11_pose_viz.html", title: "YOLO11n-pose" },
   { id: "yolo26", label: "26", file: "yolo26_viz.html", title: "YOLO26n" },
+  { id: "yolo26_seg", label: "26-seg", file: "yolo26_seg_viz.html", title: "YOLO26n-seg" },
+  { id: "yolo26_pose", label: "26-pose", file: "yolo26_pose_viz.html", title: "YOLO26n-pose" },
 ];
 const HEAD_PAGES = {
   yolov8: ["yolov8n_detect_head_viz.html", "Detect Head 詳細 →"],
+  yolov8_seg: ["yolov8n_segment_head_viz.html", "Segment Head 詳細 →"],
+  yolov8_pose: ["yolov8n_pose_head_viz.html", "Pose Head 詳細 →"],
   yolov9: ["yolov9t_detect_head_viz.html", "Detect Head 詳細 →"],
   yolov10: ["yolov10n_detect_head_viz.html", "v10Detect Head 詳細 →"],
   yolo11: ["yolo11n_detect_head_viz.html", "Detect Head 詳細 →"],
   yolo11_seg: ["yolo11n_segment_head_viz.html", "Segment Head 詳細 →"],
   yolo11_pose: ["yolo11n_pose_head_viz.html", "Pose Head 詳細 →"],
   yolo26: ["yolo26n_detect_head_viz.html", "Detect Head 詳細 →"],
+  yolo26_seg: ["yolo26n_segment_head_viz.html", "Segment26 Head 詳細 →"],
+  yolo26_pose: ["yolo26n_pose_head_viz.html", "Pose26 Head 詳細 →"],
 };
 const NOTES = {};
 for (let i = 0; i < HEAD; i++) {
@@ -719,6 +727,8 @@ function descOf(i) {
   if (t === "PSA") return `YOLOv10 の Partial Self-Attention。チャンネルを半分に分け、片方だけをマルチヘッド自己注意 + FFN に通して 20×20 = 400 マス全体の大域的な文脈を取り込み、もう片方と <code>cat</code> して戻す。`;
   if (t === "Upsample") return `最近傍補間（<code>F.interpolate</code>, nearest）で縦横を 2 倍（${H}×${H}）にする。学習するパラメータはない。`;
   if (t === "Concat") return `<code>torch.cat(dim=1)</code> でチャンネル方向に並べる（${inputsOf(i).map(j => `${vname(j)} ${outShape(j)[1]}ch`).join(" + ")} = ${C}ch）。深い層の「何があるか」と浅い層の「どこにあるか」を合わせる。`;
+  if (t === "Segment26") return `YOLO26 の Segment26 Head。3 スケールで箱（DFL なし 4ch 直接距離）・クラス（80ch）・マスク係数（32ch）を予測し、さらに <code>Proto26</code> が P3+P4+P5 の 3 スケールを融合してから 32 枚のベースマスク <code>(1, 32, 160, 160)</code> を生成する。`;
+  if (t === "Pose26") return `YOLO26 の Pose26 Head。箱（DFL なし 4ch 直接距離）・クラス（1ch: person）・17 キーポイント（51ch, 85ch 共有特徴 + RLE 学習）を予測する（<code>(1, 56, 8400)</code>）。`;
   if (t === "Segment") return `3 つの解像度（80×80・40×40・20×20）で箱（64ch）・クラス（80ch）・マスク係数（32ch）を予測し（<code>(1, 116, 8400)</code>）、並行して P3 から 32 枚のベースマスク <code>(1, 32, 160, 160)</code> を生成する。NMS 後の各検出で係数とベースマスクを合成してインスタンスマスクを作る。`;
   if (t === "Pose") return `3 つの解像度（80×80・40×40・20×20）で人物の箱（64ch）・クラス（1ch: person）・17 キーポイント（17×3 = 51ch）を予測する。全部で 8400 マス → <code>(1, 56, 8400)</code>。最後に NMS で重複を除いて人物ごとの骨格を得る。`;
   if (t === "Detect" || t === "v10Detect") {

@@ -236,10 +236,10 @@ def spec(i, m):
     if t == "Concat": return f"Concat(dim={m.d})"
     if t in ("Detect", "v10Detect"):
         return f"{t}(nc={m.nc}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}), reg_max={m.reg_max})"
-    if t == "Segment":
-        return f"Segment(nc={m.nc}, nm={m.nm}, npr={m.npr}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"
-    if t == "Pose":
-        return f"Pose(nc={m.nc}, kpt_shape={tuple(m.kpt_shape)}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"
+    if t in ("Segment", "Segment26"):
+        return f"{t}(nc={m.nc}, nm={m.nm}, npr={m.npr}, reg_max={m.reg_max}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"
+    if t in ("Pose", "Pose26"):
+        return f"{t}(nc={m.nc}, kpt_shape={tuple(m.kpt_shape)}, reg_max={m.reg_max}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"
     return t
 
 # ---------- 各ユニットの実際の出力を小さな画像にする ----------

@@ -1,6 +1,6 @@
-# YOLO アーキテクチャ可視化（v8 / v9 / v10 / 11 / 11-seg / 11-pose / 26）
+# YOLO アーキテクチャ可視化（v8 / v9 / v10 / 11 / 26 · Detect / Seg / Pose）
 
-Ultralytics YOLO（YOLOv8n / YOLOv9t / YOLOv10n / YOLO11n / YOLO11n-seg / YOLO11n-pose / YOLO26n）の計算を、層の図・PyTorch のコード・実際の値の 3 つの画面で対応付けて見るページです。左上のナビゲーション（`v8 | v9 | v10 | 11 | 11-seg | 11-pose | 26`）から各モデル・タスクを切り替えられます。
+Ultralytics YOLO（YOLOv8n / YOLOv9t / YOLOv10n / YOLO11n / YOLO26n、および v8 / 11 / 26 の Seg・Pose）の計算を、層の図・PyTorch のコード・実際の値の 3 つの画面で対応付けて見るページです。左上のナビゲーションから各モデル・タスク、さらに各モデルの Head 専用ページ（PyTorch 関数レベル分解対応）へ切り替えられます。
 
 - **左: 層の図**　L0〜L23 の 24 層を Backbone / FPN / PAN / Head の 4 列に並べる。点線は列をまたぐ合流（x4・x6・x10・x13 と Detect への入力）。各層の小さな画像はその層の出力（全クラス時は全チャンネルの |値| 平均、クラス選択時はそのクラスへの寄与）
 - **右上: PyTorch のコード**　`x2 = self.model[2](x1)` のように順伝播を層ごとに書き下したもの。各行に層の仕様と出力の形
@@ -44,20 +44,14 @@ uv run python scripts/export_onnx.py    # ブラウザ推論用モデル yolo11n
 ```
 .
 ├── index.html               # 公開ページの入口（yolo11_viz.html へリダイレクト）
-├── yolo11_viz.html          # 完成 HTML（YOLO11n L0–L23・ブラウザ推論あり）
-├── yolo11_seg_viz.html      # 完成 HTML（YOLO11n-seg L0–L23・ProtoNet 32ch マスク可視化）
-├── yolo11_pose_viz.html     # 完成 HTML（YOLO11n-pose L0–L23・COCO 17 キーポイント骨格可視化）
-├── yolo26_viz.html          # 完成 HTML（YOLO26n L0–L23・DFL なし直接回帰対応）
-├── yolov8_viz.html          # 完成 HTML（YOLOv8n L0–L22）
-├── yolov9_viz.html          # 完成 HTML（YOLOv9t L0–L22）
-├── yolov10_viz.html         # 完成 HTML（YOLOv10n L0–L23・PSA / SCDown / v10Detect）
-├── yolov8n_detect_head_viz.html  # 完成 HTML（YOLOv8n Detect Head · PyTorch 関数分解対応）
-├── yolov9t_detect_head_viz.html  # 完成 HTML（YOLOv9t Detect Head · PyTorch 関数分解対応）
-├── yolov10n_detect_head_viz.html # 完成 HTML（YOLOv10n v10Detect Head · PyTorch 関数分解対応）
-├── yolo11n_detect_head_viz.html  # 完成 HTML（YOLO11n Detect Head · PyTorch 関数分解対応）
-├── yolo11n_segment_head_viz.html # 完成 HTML（YOLO11n-seg Segment Head · ProtoNet & 関数分解対応）
-├── yolo11n_pose_head_viz.html    # 完成 HTML（YOLO11n-pose Pose Head · 17 関節 & 関数分解対応）
-├── yolo26n_detect_head_viz.html  # 完成 HTML（YOLO26n Detect Head · DFL なし直接回帰 & 関数分解対応）
+├── yolov8_viz.html / yolov8_seg_viz.html / yolov8_pose_viz.html
+├── yolov9_viz.html / yolov10_viz.html
+├── yolo11_viz.html / yolo11_seg_viz.html / yolo11_pose_viz.html
+├── yolo26_viz.html / yolo26_seg_viz.html / yolo26_pose_viz.html
+├── yolov8n_{detect,segment,pose}_head_viz.html
+├── yolov9t_detect_head_viz.html / yolov10n_detect_head_viz.html
+├── yolo11n_{detect,segment,pose}_head_viz.html
+├── yolo26n_{detect,segment,pose}_head_viz.html
 ├── yolo11n_viz.onnx         # ブラウザ推論用 ONNX（全中間層・注意行列・生出力付き）
 ├── src/                     # フロントエンドのソース（build.py がインライン結合）
 │   ├── shared/              # 両ページ共通のスタイル・描画・80ch クラス選択（base.css / common.js）

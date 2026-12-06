@@ -2,8 +2,8 @@ const D = /*__HEAD_DATA__*/;
 const IS_POSE = D.headType === "pose";
 const IS_SEG = D.headType === "seg";
 const REG_MAX = D.regMax ?? 16;
-const HEAD_KEY = IS_POSE ? "yolo11_pose" : IS_SEG ? "yolo11_seg" : (D.modelId || "yolo11");
-const HEAD_NAME = IS_POSE ? "Pose Head" : IS_SEG ? "Segment Head" : `${D.headCls || "Detect"} Head`;
+const HEAD_KEY = D.modelId || (IS_POSE ? "yolo11_pose" : IS_SEG ? "yolo11_seg" : "yolo11");
+const HEAD_NAME = D.headCls ? `${D.headCls} Head` : (IS_POSE ? "Pose Head" : IS_SEG ? "Segment Head" : "Detect Head");
 const OUT_SHAPE = D.outShape || [1, 84, 8400];
 const PICK_NAMES = D.pickerNames || D.names;
 const overlay = (canvas, heatSrc, alpha = 0.68, size = 640) => overlayImg(canvas, D.image, heatSrc, alpha, size);
@@ -18,7 +18,7 @@ function hl(t) {
 const BOX_IDS = D.boxIds || ["cv2_0", "cv2_1", "cv2_2", "dfl"];
 const CLS_IDS = D.clsIds || ["cv3_0_0", "cv3_0_1", "cv3_1_0", "cv3_1_1", "cv3_2", "sig"];
 const EXTRA_IDS = IS_POSE ? ["cv4_0", "cv4_1", "cv4_2", "kpt"] : IS_SEG ? ["cv4_0", "cv4_1", "cv4_2"] : [];
-const PROTO_IDS = IS_SEG ? ["proto_cv1", "proto_up", "proto_cv2", "proto_cv3"] : [];
+const PROTO_IDS = IS_SEG ? (D.protoIds || ["proto_cv1", "proto_up", "proto_cv2", "proto_cv3"]) : [];
 const NAV_ORDER = ["in", ...BOX_IDS, ...CLS_IDS, ...EXTRA_IDS, ...PROTO_IDS, "out"];
 const CAM_STAGES = new Set([
   "in", "cv2_0", "cv2_1", "cv2_2",
@@ -144,7 +144,7 @@ function renderDiagram() {
       { ids: BOX_IDS, title: `BOX · cv2.${sc.s} (${fmt(sc.boxParams)}p)`, align: "start", tx: G.colX[0] - 6 },
       { ids: CLS_IDS, title: `CLASS · cv3.${sc.s} (${fmt(sc.clsParams)}p)`, align: "middle", tx: G.colX[1] + G.nw / 2 },
       { ids: EXTRA_IDS, title: `MASK 係数 · cv4.${sc.s} (${fmt(sc.maskParams)}p)`, align: "middle", tx: G.colX[2] + G.nw / 2 },
-      { ids: PROTO_IDS, title: `PROTO · P3共有 (${fmt(sc.protoParams)}p)`, align: "end", tx: G.colX[3] + G.nw + 6, sharedProto: true },
+      { ids: PROTO_IDS, title: `${D.isProto26 ? "PROTO26 · P3-P5" : "PROTO · P3共有"} (${fmt(sc.protoParams)}p)`, align: "end", tx: G.colX[3] + G.nw + 6, sharedProto: true },
     ]
     : IS_POSE
       ? [
@@ -163,8 +163,9 @@ function renderDiagram() {
     s += `<rect class="group-box" x="${G.colX[ci] - 10}" y="${G.branchTop - 10}" width="${G.nw + 20}" height="${ch + 20}" rx="9"/>`;
     s += `<text class="col-title" x="${col.tx}" y="${G.branchTop - 15}" text-anchor="${col.align}">${col.title}</text>`;
     const first = G.box[col.ids[0]], last = G.box[col.ids[col.ids.length - 1]];
-    if (col.sharedProto && selScale > 0) {
-      s += `<text class="shared-pill" x="${first.cx}" y="${G.box.in.y + G.box.in.h - 4}" text-anchor="middle">x16 (P3/8 共有)</text>`;
+    if (col.sharedProto && (selScale > 0 || D.isProto26)) {
+      const shTxt = D.isProto26 ? `${(D.inNames || ["x16","x19","x22"]).join("+")} (3スケール融合)` : `${(D.inNames || ["x16"])[0]} (P3/8 共有)`;
+      s += `<text class="shared-pill" x="${first.cx}" y="${G.box.in.y + G.box.in.h - 4}" text-anchor="middle">${shTxt}</text>`;
       s += `<path class="edge shared" d="M${first.cx},${G.box.in.y + G.box.in.h + 2} L${first.cx},${first.y - 2}" marker-end="url(#ar)"/>`;
     } else {
       s += `<path class="edge" d="M${G.box.in.cx},${G.box.in.y + G.box.in.h} L${G.box.in.cx},${splitY} L${first.cx},${splitY} L${first.cx},${first.y - 2}" marker-end="url(#ar)"/>`;
@@ -555,8 +556,9 @@ const MAT_SUB = {
   cv4_1: IS_SEG ? "MASK 枝 · Conv(32→32, k=3)" : "POSE 枝 · Conv(51→51, k=3)",
   cv4_2: IS_SEG ? "MASK 枝 · Conv2d(32→32 係数)" : "POSE 枝 · Conv2d(51→51 = 17×3)",
   kpt: "POSE 枝 · 17 関節座標 & 可視確信度",
-  proto_cv1: "PROTO (P3 共有) · Conv(64→64, 80×80)", proto_up: "PROTO (P3 共有) · ConvT 2×2 (→160×160)",
-  proto_cv2: "PROTO (P3 共有) · Conv(64→64, 160×160)", proto_cv3: "PROTO (P3 共有) · 32 ベースマスク",
+  proto_fuse: "PROTO26 · P3+P4+P5 融合 (80×80)",
+  proto_cv1: "PROTO (共有) · Conv(64→64, 80×80)", proto_up: "PROTO (共有) · ConvT 2×2 (→160×160)",
+  proto_cv2: "PROTO (共有) · Conv(64→64, 160×160)", proto_cv3: "PROTO (共有) · 32 ベースマスク",
 };
 function renderMatrix(body) {
   const cd = clsData();
@@ -757,12 +759,16 @@ $("parent-link").href = D.parentPage || "yolo11_viz.html";
 $("parent-link").textContent = D.parentLabel || "← YOLO11n 全体";
 $("head-nav").innerHTML = [
   { key: "yolov8", label: "v8", file: "yolov8n_detect_head_viz.html", title: "YOLOv8n Detect Head" },
+  { key: "yolov8_seg", label: "v8-seg", file: "yolov8n_segment_head_viz.html", title: "YOLOv8n-seg Segment Head" },
+  { key: "yolov8_pose", label: "v8-pose", file: "yolov8n_pose_head_viz.html", title: "YOLOv8n-pose Pose Head" },
   { key: "yolov9", label: "v9", file: "yolov9t_detect_head_viz.html", title: "YOLOv9t Detect Head" },
   { key: "yolov10", label: "v10", file: "yolov10n_detect_head_viz.html", title: "YOLOv10n v10Detect Head" },
   { key: "yolo11", label: "11", file: "yolo11n_detect_head_viz.html", title: "YOLO11n Detect Head" },
   { key: "yolo11_seg", label: "11-seg", file: "yolo11n_segment_head_viz.html", title: "YOLO11n-seg Segment Head" },
   { key: "yolo11_pose", label: "11-pose", file: "yolo11n_pose_head_viz.html", title: "YOLO11n-pose Pose Head" },
   { key: "yolo26", label: "26", file: "yolo26n_detect_head_viz.html", title: "YOLO26n Detect Head" },
+  { key: "yolo26_seg", label: "26-seg", file: "yolo26n_segment_head_viz.html", title: "YOLO26n-seg Segment26 Head" },
+  { key: "yolo26_pose", label: "26-pose", file: "yolo26n_pose_head_viz.html", title: "YOLO26n-pose Pose26 Head" },
 ].map(h => `<a href="${h.file}" class="${h.key === HEAD_KEY ? "active" : ""}" title="${h.title}">${h.label}</a>`).join("");
 $("thumb-size").value = String(thumbSize);
 $("thumb-val").textContent = thumbSize + "px";

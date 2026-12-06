@@ -55,12 +55,16 @@ if __name__ == "__main__":
         )
     HEAD_PAGES = [
         ("yolov8n_detect_head_viz.html", "YOLOv8n Detect Head — 各中間層の可視化", DATA / "yolov8" / "detect_data.json"),
+        ("yolov8n_segment_head_viz.html", "YOLOv8n-seg Segment Head — 各中間層の可視化", DATA / "yolov8_seg" / "segment_head_data.json"),
+        ("yolov8n_pose_head_viz.html", "YOLOv8n-pose Pose Head — 各中間層の可視化", DATA / "yolov8_pose" / "pose_head_data.json"),
         ("yolov9t_detect_head_viz.html", "YOLOv9t Detect Head — 各中間層の可視化", DATA / "yolov9" / "detect_data.json"),
         ("yolov10n_detect_head_viz.html", "YOLOv10n v10Detect Head — 各中間層の可視化", DATA / "yolov10" / "detect_data.json"),
         ("yolo11n_detect_head_viz.html", "YOLO11n Detect Head — 各中間層の可視化", DATA / "detect_data.json"),
         ("yolo11n_segment_head_viz.html", "YOLO11n-seg Segment Head — 各中間層の可視化", DATA / "segment_head_data.json"),
         ("yolo11n_pose_head_viz.html", "YOLO11n-pose Pose Head — 各中間層の可視化", DATA / "pose_head_data.json"),
         ("yolo26n_detect_head_viz.html", "YOLO26n Detect Head — 各中間層の可視化", DATA / "yolo26" / "detect_data.json"),
+        ("yolo26n_segment_head_viz.html", "YOLO26n-seg Segment26 Head — 各中間層の可視化", DATA / "yolo26_seg" / "segment_head_data.json"),
+        ("yolo26n_pose_head_viz.html", "YOLO26n-pose Pose26 Head — 各中間層の可視化", DATA / "yolo26_pose" / "pose_head_data.json"),
     ]
     for out_name, title, dpath in HEAD_PAGES:
         if dpath.exists():
