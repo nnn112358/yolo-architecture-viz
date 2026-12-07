@@ -52,7 +52,7 @@ if __name__ == "__main__":
             f"{cfg['title']} 計算モデル — 層の図・PyTorch コード・実際の値",
             "main",
             ["app.js", "infer.js"],
-            {"/*__DATA__*/": ddir / "data.json", "/*__OPS__*/": ddir / "ops.json", "/*__UNITVALS__*/": ddir / "units.json"},
+            {"/*__DATA__*/": ddir / "data.json", "/*__OPS__*/": ddir / "ops.json", "/*__UNITVALS__*/": ddir / "units.json", "/*__ONNX_OPS__*/": ddir / "onnx_ops.json"},
         )
     HEAD_PAGES = [
         ("yolov8n_detect_head_viz.html", "YOLOv8n Detect Head — 各中間層の可視化", DATA / "yolov8" / "detect_data.json"),

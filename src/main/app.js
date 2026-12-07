@@ -1,10 +1,11 @@
 const SAMPLE = /*__DATA__*/;
 const OPS = /*__OPS__*/;
 const UVALS = /*__UNITVALS__*/;  // 層の途中の各演算の実際の出力（バスの写真）
+const ONNX_OPS = /*__ONNX_OPS__*/;
 let D = SAMPLE;
 
-const tup = s => "(" + s.join(",") + ")";
-const shapeTxt = s => Array.isArray(s[0]) ? s.map(tup).join(" ") : tup(s);
+const tup = s => !s ? "unknown" : s.length ? "(" + s.join(",") + ")" : "scalar";
+const shapeTxt = s => !s ? "unknown" : (Array.isArray(s[0]) ? s.map(tup).join(" ") : tup(s));
 const overlay = (canvas, heatSrc, alpha = 0.6, size = 640) => overlayImg(canvas, D.image, heatSrc, alpha, size);
 
 /* ================= モデルの構造 ================= */
@@ -13,6 +14,9 @@ const N = META.n;
 const HEAD = META.headIdx;
 const TASK = META.task || "detect";
 const NC = META.nc || Object.keys(SAMPLE.names).length;
+const ONNX_FILE = (META.weights || "model.pt").replace(/\.pt$/, ".onnx");
+const ONNX_TOTAL = Object.values(ONNX_OPS).reduce((s, l) => s + l.units.length, 0);
+const PT_TOTAL = Object.values(OPS).reduce((s, l) => s + l.units.length, 0);
 const spec = i => OPS[i].spec, typ = i => OPS[i].type;
 const inputsOf = i => { const f = OPS[i].f; return (Array.isArray(f) ? f : [f]).map(j => j === -1 ? i - 1 : j); };
 const usersOf = i => [...Array(N).keys()].filter(j => inputsOf(j).includes(i));
@@ -109,9 +113,26 @@ function descOf(i) {
 }
 
 /* ---------- ユニット表示名 ---------- */
-const UFAM = { conv: "conv", conv_transpose2d: "conv", chunk: "structure", split: "structure", cat: "structure", view: "structure", reshape: "structure", transpose: "structure", unsqueeze: "structure",
-  clone: "structure", getitem: "structure", interpolate: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", max_pool2d: "router", avg_pool2d: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
+const UFAM = { conv: "conv", conv_transpose2d: "conv", convtranspose: "conv", chunk: "structure", split: "structure", cat: "structure", concat: "structure", view: "structure", reshape: "structure", transpose: "structure", unsqueeze: "structure",
+  clone: "structure", getitem: "structure", slice: "structure", interpolate: "structure", resize: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", max_pool2d: "router", maxpool: "router", avg_pool2d: "router", averagepool: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
+let gran = "onnx"; // "onnx" (ONNX 原始演算粒度) | "pytorch" (元の PyTorch ユニット粒度)
+const unitsOf = i => (gran === "onnx" && ONNX_OPS[i] ? ONNX_OPS[i].units : OPS[i].units);
 function unitLabel(u) {
+  if (u.onnxOp) {
+    if (u.onnxOp === "Conv") {
+      const [, k] = /^(\d+×\d+)/.exec(u.cmt || "") || [];
+      return `Conv${k ? " " + k : ""}${u.cmt.includes("s2") ? " s2" : ""}${u.cmt.includes("dw") ? " dw" : ""}`;
+    }
+    if (u.onnxOp === "ConvTranspose") {
+      const [, k] = /^(\d+×\d+)/.exec(u.cmt || "") || [];
+      const up = /↑\d+/.exec(u.cmt || "");
+      return `ConvT${k ? " " + k : ""}${up ? " " + up[0] : ""}`;
+    }
+    if (u.onnxOp === "MaxPool") return `MaxPool ${u.cmt || ""}`.trim();
+    if (u.onnxOp === "AveragePool") return `AvgPool ${u.cmt || ""}`.trim();
+    if (u.onnxOp === "Resize") return "Resize ×2";
+    return ({ Add: "+ Add", Sub: "− Sub", Mul: "× Mul", Div: "÷ Div", MatMul: "@ MatMul", Sigmoid: "Sigmoid", Softmax: "Softmax", Concat: "Concat", Split: "Split", Slice: "Slice", Reshape: "Reshape", Transpose: "Transpose" })[u.onnxOp] || u.onnxOp;
+  }
   if (u.kind === "conv") {
     const [, k] = /^(\d+)×/.exec(u.cmt) || [];
     const name = u.ops.length === 3 ? "Conv" : u.ops.length === 2 ? "Conv+BN" : "Conv2d";
@@ -123,7 +144,12 @@ function unitLabel(u) {
   if (u.kind === "chunk") return "chunk(2)";
   return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", matmul: "@ matmul", interpolate: "interpolate ×2", getitem: "slice" })[u.kind] || u.kind;
 }
-const dimsShort = s => Array.isArray(s[0]) ? (s.every(t => t.join() === s[0].join()) ? `${s.length}× ${s[0].slice(1).join("×")}` : s.map(t => t.slice(1).join("×")).join(" | ")) : s.slice(1).join("×");
+const dimsShort = s => {
+  if (!s || !s.length) return "scalar";
+  return Array.isArray(s[0])
+    ? (s.every(t => t && s[0] && t.join() === s[0].join()) ? `${s.length}× ${s[0].slice(1).join("×")}` : s.map(t => (t ? t.slice(1).join("×") : "?")).join(" | "))
+    : (s.length > 1 ? s.slice(1).join("×") : String(s[0]));
+};
 
 /* ================= 状態 ================= */
 const expanded = new Set();
@@ -147,15 +173,16 @@ const attnMapsOf = at => at.maps || (D.attnPool && D.attnPool[`${at.qx},${at.qy}
 
 /* ================= 図（SVG）の配置 ================= */
 const NW = 184, NH = 52, CGAP = 58, TOP = 64, DET_H = 120;
-const SW = 150, SH = 34, SGX = 12, SGY = 20, SHEAD = 28, SPAD = 12;
+const SW = 150, SH = 34, SGX = 14, SGY = 20, SHEAD = 28, SPAD = 18;
 const subCache = {};
 function nodeDims() {
   if (thumbSize <= 48) return { nw: Math.max(NW, thumbSize + 142), nh: Math.max(NH, thumbSize + 22), stack: false };
   return { nw: Math.max(NW, thumbSize + 24), nh: 22 + thumbSize + 20, stack: true };
 }
 function subLayout(i) {
-  if (subCache[i]) return subCache[i];
-  const units = OPS[i].units, ins = [];
+  const ck = gran + ":" + i;
+  if (subCache[ck]) return subCache[ck];
+  const units = unitsOf(i), ins = [];
   units.forEach(u => u.ext.forEach(e => { if (!ins.includes(e)) ins.push(e); }));
   const depth = [];
   units.forEach((u, k) => { depth[k] = Math.max(0, ...u.srcs.map(s => depth[s])) + 1; });
@@ -175,7 +202,7 @@ function subLayout(i) {
     const y = SHEAD + SPAD + d * (SH + SGY);
     lv.forEach(n => { const p = { x, y, w: SW, h: SH, cx: x + SW / 2 }; if (n.io) pos.io[n.io] = p; else pos.u[n.u] = p; x += SW + SGX; });
   });
-  return subCache[i] = { w, h, pos, ins };
+  return subCache[ck] = { w, h, pos, ins };
 }
 
 let geo = null, zoom = 1;
@@ -291,6 +318,7 @@ function renderDiagram() {
   el.innerHTML = `<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${G.W} ${G.H}">${s}</svg>`;
   fit();
   $("collapse-all").hidden = !expanded.size;
+  $("expand-all").hidden = expanded.size >= N;
   const cd = clsData(), dc = $("diag-cls");
   if (cd) { dc.hidden = false; dc.innerHTML = `<span class="det-dot" style="background:${CLS_COLOR(cd.name)}"></span>${esc(cd.name)} で表示中 ×`; }
   else dc.hidden = true;
@@ -345,9 +373,9 @@ function nodeSVG(i) {
   return s + "</g>";
 }
 function subSVG(i) {
-  const b = geo.box[i], S = subLayout(i), units = OPS[i].units, ox = b.x, oy = b.y;
+  const b = geo.box[i], S = subLayout(i), units = unitsOf(i), ox = b.x, oy = b.y;
   let s = `<g class="fam-${famOf(i)}"><rect class="outer" x="${ox}" y="${oy}" width="${b.w}" height="${b.h}" rx="9" data-l="${i}"/>`;
-  s += `<text class="outer-head" x="${ox + 10}" y="${oy + 17}">L${i} · self.model[${i}] · ${esc(spec(i))}</text>`;
+  s += `<text class="outer-head" x="${ox + 10}" y="${oy + 17}">L${i} · ${gran === "onnx" ? `ONNX (${units.length} ops)` : `self.model[${i}]`} · ${esc(spec(i))}</text>`;
   s += `<text class="outer-close" data-exp="${i}" x="${ox + b.w - 10}" y="${oy + 17}" text-anchor="end">⊟ 閉じる</text></g>`;
   const P = (p, end) => end ? [ox + p.cx, oy + p.y - 2] : [ox + p.cx, oy + p.y + p.h];
   const curve = (a, c) => { const my = (a[1] + c[1]) / 2; return `M${a[0]},${a[1]} C${a[0]},${my} ${c[0]},${my} ${c[0]},${c[1]}`; };
@@ -366,10 +394,10 @@ function subSVG(i) {
     s += `<text class="ulabel" x="${ox + p.cx}" y="${oy + p.y + 16}" text-anchor="middle">${n}</text><text class="ushape" x="${ox + p.cx}" y="${oy + p.y + 27}" text-anchor="middle">${outShape(j).slice(1).join("×")}</text></g>`;
   }
   units.forEach((u, k) => {
-    const p = S.pos.u[k], lit = sel.layer === i && sel.unit === k ? " lit" : "", last = k === units.length - 1 ? " last" : "";
+    const p = S.pos.u[k], lit = sel.layer === i && sel.unit === k ? " lit" : "", last = (u.isOut || k === units.length - 1) ? " last" : "";
     const lhs = u.lhs.includes(",") ? u.lhs.replace(/_0,.*$/, "_*") : u.lhs;
     s += `<g class="node unit fam-${UFAM[u.kind] || "structure"}${lit}${last}" data-l="${i}" data-u="${k}"><title>${esc(u.lhs + " = " + u.rhs)}</title>`;
-    s += `<rect class="face" x="${ox + p.x}" y="${oy + p.y}" width="${p.w}" height="${p.h}" rx="${u.kind === "conv" ? 4 : 14}"/>`;
+    s += `<rect class="face" x="${ox + p.x}" y="${oy + p.y}" width="${p.w}" height="${p.h}" rx="${u.kind === "conv" || u.kind === "convtranspose" ? 4 : 14}"/>`;
     s += `<text class="ulabel" x="${ox + p.cx}" y="${oy + p.y + 14}" text-anchor="middle">${esc(unitLabel(u))}</text>`;
     s += `<text class="ushape" x="${ox + p.cx}" y="${oy + p.y + 27}" text-anchor="middle">${esc(lhs)} · ${dimsShort(u.out)}</text></g>`;
   });
@@ -380,7 +408,7 @@ function subSVG(i) {
 const PAD1 = 40, PAD2 = 46;
 function hl(t) {
   const h = t.indexOf("#"), code = h < 0 ? t : t.slice(0, h), cm = h < 0 ? "" : t.slice(h);
-  const c = esc(code).replace(/(\b(?:def|class|return|import|as|self)\b)|(\b(?:F|torch|nn)\.\w+|\.(?:chunk|split|view|reshape|transpose|softmax|unsqueeze|sigmoid)(?=\())|(\bx\d*\b)/g,
+  const c = esc(code).replace(/(\b(?:def|class|return|import|as|self)\b)|(\b(?:F|torch|nn|onnx)\.\w+|\.(?:chunk|split|view|reshape|transpose|softmax|unsqueeze|sigmoid)(?=\())|(\b(?:x\d*(?:_\d+)?|o\d+(?:_\d+)?)\b)/g,
     (m, k, f, x) => k ? `<span class="k">${k}</span>` : f ? `<span class="f">${f}</span>` : `<span class="v">${x}</span>`);
   return c + (cm ? `<span class="c">${esc(cm)}</span>` : "");
 }
@@ -390,7 +418,7 @@ function codeLines() {
   const bbEnd = LAYER_GROUPS[0].ids.at(-1), fpnStart = LAYER_GROUPS[1].ids[0], fpnEnd = LAYER_GROUPS[1].ids.at(-1);
   const panStart = LAYER_GROUPS[2].ids[0], panEnd = LAYER_GROUPS[2].ids.at(-1);
   add(`# ${META.title} の計算モデル: ultralytics DetectionModel の順伝播を層ごとに書き下したもの`, { plain: 1 });
-  add(`# パラメータ ${fmt(D.total_params)} 個 · 行末の ⊞ か行のダブルクリックで、その層を PyTorch の演算に展開`, { plain: 1 });
+  add(`# パラメータ ${fmt(D.total_params)} 個 · 行末の ⊞ か行のダブルクリックで、その層を ${gran === "onnx" ? `ONNX 原始演算 (${ONNX_FILE})` : "PyTorch の演算"} に展開`, { plain: 1 });
   add(`import torch, torch.nn.functional as F`, { plain: 1 });
   add(``, { plain: 1 });
   add(`class ${META.title}(DetectionModel):`, { plain: 1 });
@@ -406,8 +434,12 @@ function codeLines() {
     const ins = inputsOf(i).map(vname), arg = ins.length > 1 ? `[${ins.join(", ")}]` : ins[0], ex = expanded.has(i);
     add(pad(`        x${i} = self.model[${i}](${arg})`, PAD1) + pad(`# L${i} ${spec(i)}`, PAD2) + `→ ${tup(outShape(i))}`, { layer: i, head: ex, tg: ex ? "⊟" : "⊞" });
     if (ex) {
-      add(`            # ── self.model[${i}] の中身（重みの名前は self.model[${i}] からの相対）──`, { layer: i, sub: 1 });
-      OPS[i].units.forEach((u, k) => add(pad(`            ${u.lhs} = ${u.rhs}`, 64) + `# ${u.cmt ? u.cmt + " " : ""}→ ${shapeTxt(u.out)}`, { layer: i, unit: k, sub: 1 }));
+      const us = unitsOf(i);
+      const subHead = gran === "onnx"
+        ? `            # ── L${i} の ONNX 演算グラフ（${us.length} ops · ${ONNX_FILE} 準拠）──`
+        : `            # ── self.model[${i}] の中身（重みの名前は self.model[${i}] からの相対）──`;
+      add(subHead, { layer: i, sub: 1 });
+      us.forEach((u, k) => add(pad(`            ${u.lhs} = ${u.rhs}`, 64) + `# ${u.cmt ? u.cmt + " " : ""}→ ${shapeTxt(u.out)}`, { layer: i, unit: k, sub: 1 }));
     }
   }
   const retCmt = TASK === "seg" ? "(1,116,8400), (1,32,160,160) → NMS & マスク合成" : TASK === "pose" ? "(1,56,8400) → NMS & 17 キーポイント骨格" : "(1,84,8400) → NMS（conf 0.25, IoU 0.7）で箱にする";
@@ -420,7 +452,7 @@ function renderCode(scroll = true) {
     const no = l.sub ? `${n}.${++sn}` : (sn = 0, ++n);
     const isSel = !l.plain && sel.layer === l.layer && (l.unit === undefined ? sel.unit === null && !l.sub : sel.unit === l.unit);
     const cls = [l.plain ? "plain" : "", l.sub ? "sub" : "", l.head ? "head" : "", isSel ? "sel" : ""].filter(Boolean).join(" ");
-    html += `<div class="${cls}"${l.layer !== undefined ? ` data-l="${l.layer}"` : ""}${l.unit !== undefined ? ` data-u="${l.unit}"` : ""}><span class="no">${no}</span><code>${hl(l.text)}</code>${l.tg ? ` <span class="tg" data-exp="${l.layer}" title="${l.tg === "⊞" ? "この層を PyTorch の演算に展開" : "折りたたむ"}">${l.tg}</span>` : ""}</div>`;
+    html += `<div class="${cls}"${l.layer !== undefined ? ` data-l="${l.layer}"` : ""}${l.unit !== undefined ? ` data-u="${l.unit}"` : ""}><span class="no">${no}</span><code>${hl(l.text)}</code>${l.tg ? ` <span class="tg" data-exp="${l.layer}" title="${l.tg === "⊞" ? (gran === "onnx" ? "この層を ONNX の演算に展開" : "この層を PyTorch の演算に展開") : "折りたたむ"}">${l.tg}</span>` : ""}</div>`;
   }
   $("code-pre").innerHTML = html;
   if (scroll) { const s = $("code-pre").querySelector(".sel"); if (s) s.scrollIntoView({ block: "nearest" }); }
@@ -462,14 +494,14 @@ function renderValues() {
   else {
     const ins = i >= 0 ? inputsOf(i) : [];
     d += `<div class="hdr fam-${famOf(i)}"><span class="badge">${i < 0 ? "入力 x" : `L${i} · ${typ(i)}`}</span>${i >= 0 ? `<span class="spec">${esc(spec(i))}</span>` : ""}`;
-    if (i >= 0) d += `<button type="button" class="act-btn" data-exp="${i}">${expanded.has(i) ? "⊟ 展開を閉じる" : "⊞ PyTorch の演算に展開"}</button>`;
+    if (i >= 0) d += `<button type="button" class="act-btn" data-exp="${i}">${expanded.has(i) ? "⊟ 展開を閉じる" : (gran === "onnx" ? `⊞ ONNX の演算に展開 (${ONNX_OPS[i].units.length} ops)` : `⊞ PyTorch の演算に展開 (${OPS[i].units.length} units)`)}</button>`;
     const hp = HEAD_PAGES[META.id];
     if (i === HEAD && hp) d += `<a class="act-btn" href="${hp[0]}" style="text-decoration:none;display:inline-flex;align-items:center">${hp[1]}</a>`;
     d += `</div><div class="formula">${i >= 0 ? `入力 ${ins.map(j => `${vname(j)} ${tup(outShape(j))}`).join(" + ")} → ` : ""}出力 ${tup(outShape(i))}${i >= 0 ? ` · ${fmt(paramsOf(i))} params` : ""}</div>`;
     d += `<p class="desc">${descOf(i)}</p>`;
     if (i >= 0) {
       const us = usersOf(i);
-      d += `<div class="strip">中身: ${OPS[i].units.map(u => esc(unitLabel(u))).join(" → ")}</div>`;
+      d += `<div class="strip">中身 (${gran === "onnx" ? "ONNX" : "PyTorch"}): ${unitsOf(i).map(u => esc(unitLabel(u))).join(" → ")}</div>`;
       d += `<div class="formula">${ROLE[i] ? ROLE[i] + " · " : ""}${us.length ? `この出力を使う層: ${us.map(j => "L" + j).join(", ")}` : "最終出力"}</div>`;
     }
     if (NOTES[i]) d += `<div class="note">${NOTES[i]}</div>`;
@@ -570,7 +602,59 @@ function tensorsOf(i) {
   if (i === -1) d += `<div class="sec">チャンネルごとの値</div><div class="tensors">${["R", "G", "B"].map((c, k) => `<div class="tbox"><div class="t">x[0, ${k}] (${c})</div>${canv(`data-rgb="${k}"`, 120)}</div>`).join("")}</div>`;
   return d;
 }
+function onnxUnitDetail(i, k) {
+  const us = ONNX_OPS[i].units, u = us[k], isLast = Boolean(u.isOut) || k === us.length - 1;
+  let d = `<div class="hdr fam-${UFAM[u.kind] || "structure"}"><span class="badge">L${i} · ${esc(u.onnxOp)}</span><span class="spec">${esc(unitLabel(u))}</span>
+    <button type="button" class="act-btn" data-up="${i}">↑ L${i} 全体に戻る</button></div>`;
+  d += `<div class="onnx-path">${esc(u.onnxName)}</div>`;
+  d += `<div class="codeline">${hl(`${u.lhs} = ${u.rhs}`)}</div>`;
+  const srcs = [...u.ext, ...u.srcs.map(j => us[j].lhs)];
+  d += `<div class="formula">入力 ${srcs.map(esc).join(", ") || "（定数）"} → 出力 ${shapeTxt(u.out)}${u.params ? ` · ${fmt(u.params)} params` : ""}</div>`;
+
+  const attrEntries = Object.entries(u.attrs || {});
+  if (attrEntries.length) {
+    d += `<div class="sec">ONNX Attributes (${attrEntries.length})</div><div class="onnx-kv">`;
+    for (const [ak, av] of attrEntries) {
+      d += `<span><b>${esc(ak)}</b>${esc(Array.isArray(av) ? "[" + av.join(", ") + "]" : String(av))}</span>`;
+    }
+    d += `</div>`;
+  }
+
+  d += `<div class="sec">ONNX Inputs (${u.inputs.length}) &amp; Outputs (${u.outputs.length})</div><table class="ops">`;
+  for (const inp of u.inputs) {
+    const sh = inp.shape ? tup(inp.shape) : "unknown";
+    const initBadge = inp.init ? `<span class="onnx-init-tag">WEIGHT · ${fmt(inp.init.params)} params</span>` : "";
+    const st = inp.init && inp.init.stats
+      ? `<div class="onnx-stats">min=${inp.init.stats.min} · max=${inp.init.stats.max} · mean=${inp.init.stats.mean} · std=${inp.init.stats.std}</div>`
+      : "";
+    d += `<tr><td class="fn">IN</td><td><div><b>${esc(inp.name)}</b>${initBadge}</div><div style="color:var(--muted)">${esc(inp.dtype)} ${esc(sh)}</div>${st}</td></tr>`;
+  }
+  for (const out of u.outputs) {
+    const sh = out.shape ? tup(out.shape) : "unknown";
+    d += `<tr><td class="fn">OUT</td><td><div><b>${esc(out.name)}</b></div><div style="color:var(--muted)">${esc(out.dtype)} ${esc(sh)}</div></td></tr>`;
+  }
+  d += `</table>`;
+
+  const ptIdx = u.ptUnit;
+  if (ptIdx !== null && ptIdx !== undefined && OPS[i].units[ptIdx]) {
+    const pu = OPS[i].units[ptIdx];
+    d += `<div class="sec">対応する PyTorch 実装（${esc(pu.lhs)} = ${esc(unitLabel(pu))}）</div>`;
+    d += `<div class="codeline">${hl(`${pu.lhs} = ${pu.rhs}`)}</div>`;
+    const firstCode = pu.ops.find(o => o.code);
+    if (firstCode && firstCode.code) {
+      d += `<div class="formula">${esc(firstCode.code.file)}:${firstCode.code.line} · <code>${esc(firstCode.code.text)}</code></div>`;
+    }
+  }
+  if (NOTES[i]) d += `<div class="note">${NOTES[i]}</div>`;
+  if (isLast) {
+    d += `<div class="formula">この ONNX 演算の出力が L${i} の出力 ${vname(i)} になる。</div>` + tensorsOf(i);
+  } else if (ptIdx !== null && ptIdx !== undefined && OPS[i].units[ptIdx]) {
+    d += unitTensors(i, ptIdx);
+  }
+  return d;
+}
 function unitDetail(i, k) {
+  if (gran === "onnx") return onnxUnitDetail(i, k);
   const u = OPS[i].units[k], last = k === OPS[i].units.length - 1;
   let d = `<div class="hdr fam-${UFAM[u.kind] || "structure"}"><span class="badge">L${i} · ${esc(u.lhs)}</span><span class="spec">${esc(unitLabel(u))}</span>
     <button type="button" class="act-btn" data-up="${i}">↑ L${i} 全体に戻る</button></div>`;
@@ -716,10 +800,14 @@ function renderAll(body) {
 function strip() {
   const i = sel.layer, el = $("calc-strip");
   if (sel.unit !== null) {
-    const u = OPS[i].units[sel.unit];
-    el.innerHTML = `L${i} · ${esc(u.lhs)} = ${esc(u.rhs)} <span class="m">· ${u.ops.map(o => o.op).join(" → ")} · ${shapeTxt(u.out)}</span>`;
+    const u = unitsOf(i)[sel.unit];
+    if (u && u.onnxOp) {
+      el.innerHTML = `L${i} · ${esc(u.onnxOp)} (${esc(u.onnxName)}) <span class="m">· ${esc(u.lhs)} = ${esc(u.rhs)} · ${shapeTxt(u.out)}</span>`;
+    } else if (u) {
+      el.innerHTML = `L${i} · ${esc(u.lhs)} = ${esc(u.rhs)} <span class="m">· ${u.ops.map(o => o.op).join(" → ")} · ${shapeTxt(u.out)}</span>`;
+    }
   } else if (i < 0) el.innerHTML = `x · 入力 (1,3,640,640) <span class="m">· ${esc(D.source)} を letterbox</span>`;
-  else el.innerHTML = `L${i} · ${vname(i)} = self.model[${i}](${inputsOf(i).map(vname).join(", ")}) <span class="m">· ${esc(spec(i))} · → ${tup(outShape(i))} · ${fmt(paramsOf(i))} params · PyTorch の演算 ${OPS[i].units.reduce((a, u) => a + u.ops.length, 0)} 回</span>`;
+  else el.innerHTML = `L${i} · ${vname(i)} = self.model[${i}](${inputsOf(i).map(vname).join(", ")}) <span class="m">· ${esc(spec(i))} · → ${tup(outShape(i))} · ${fmt(paramsOf(i))} params · ${gran === "onnx" ? `ONNX 演算 ${ONNX_OPS[i].units.length} 個` : `PyTorch の演算 ${OPS[i].units.reduce((a, u) => a + u.ops.length, 0)} 回`}</span>`;
 }
 function renderAllPanes() { renderDiagram(); renderCode(); renderValues(); strip(); }
 function select(layer, unit = null, scrollDiagram = false) {
@@ -813,6 +901,26 @@ $("val-body").addEventListener("click", e => {
 });
 $("mode-sel").onclick = () => { mode = "sel"; renderValues(); };
 $("mode-all").onclick = () => { mode = "all"; renderValues(); };
+function setGran(next) {
+  if (gran === next) return;
+  const prevUnit = sel.unit, prevLayer = sel.layer;
+  gran = next;
+  $("gran-onnx").classList.toggle("active", gran === "onnx");
+  $("gran-pt").classList.toggle("active", gran === "pytorch");
+  if (prevUnit !== null && prevLayer >= 0) {
+    if (gran === "pytorch") {
+      const ou = ONNX_OPS[prevLayer] && ONNX_OPS[prevLayer].units[prevUnit];
+      sel.unit = (ou && ou.ptUnit !== null && ou.ptUnit !== undefined && OPS[prevLayer].units[ou.ptUnit]) ? ou.ptUnit : null;
+    } else {
+      const idx = ONNX_OPS[prevLayer] ? ONNX_OPS[prevLayer].units.findIndex(u => u.ptUnit === prevUnit) : -1;
+      sel.unit = idx >= 0 ? idx : null;
+    }
+  }
+  renderAllPanes();
+}
+$("gran-onnx").onclick = () => setGran("onnx");
+$("gran-pt").onclick = () => setGran("pytorch");
+$("expand-all").onclick = () => { for (let i = 0; i < N; i++) expanded.add(i); renderAllPanes(); };
 $("collapse-all").onclick = () => { expanded.clear(); sel.unit = null; renderAllPanes(); };
 $("thumb-size").addEventListener("input", e => { thumbSize = +e.target.value; $("thumb-val").textContent = thumbSize + "px"; renderDiagram(); });
 addEventListener("keydown", e => {
@@ -822,7 +930,7 @@ addEventListener("keydown", e => {
     e.preventDefault();
     const d = e.key === "ArrowDown" ? 1 : -1;
     if (i >= 0 && expanded.has(i)) {
-      const n = OPS[i].units.length, u = sel.unit === null ? (d > 0 ? 0 : -1) : sel.unit + d;
+      const n = unitsOf(i).length, u = sel.unit === null ? (d > 0 ? 0 : -1) : sel.unit + d;
       if (u >= 0 && u < n) { select(i, u, true); return; }
       if (sel.unit !== null && u < 0) { select(i, null, true); return; }
     }
@@ -837,7 +945,10 @@ $("title-pill").textContent = `${META.title} 計算モデル`;
 $("model-nav").innerHTML = MODEL_LINKS.map(m => `<a href="${m.file}" class="${m.id === META.id ? "active" : ""}" title="${m.title} の可視化を開く">${m.label}</a>`).join("");
 const topHp = HEAD_PAGES[META.id];
 if (topHp) { const hlEl = $("head-link"); hlEl.href = topHp[0]; hlEl.textContent = topHp[1]; hlEl.title = `${META.title} の Head 各中間層・PyTorch 関数可視化を開く`; hlEl.hidden = false; }
-$("spec-pill").textContent = `${N} 層 (L0–L${HEAD}) · ${fmt(D.total_params)} params · クリックで選択 / ダブルクリックで展開`;
+$("gran-onnx").textContent = `ONNX (${ONNX_TOTAL})`;
+$("gran-pt").textContent = `PyTorch (${PT_TOTAL})`;
+$("expand-all").title = `全 ${N} 層を現在の粒度で展開`;
+$("spec-pill").textContent = `${N} 層 (L0–L${HEAD}) · ONNX ${ONNX_TOTAL} ops · ${fmt(D.total_params)} params · ダブルクリックで展開`;
 clsPicker.populate();
 badge();
 renderAllPanes();

@@ -31,7 +31,7 @@ Ultralytics YOLO（**v8 / v9 / v10 / 11 / 26** · **Detect / Seg / Pose**）の�
 ### 1. モデル全体ページ（`*_viz.html`）
 - **3 ペイン連動表示**
   - **左（層の図）**: Backbone / FPN / PAN / Head の 4 列レイアウトで各層とスキップ接続（点線）を図示。サムネイルのサイズ変更スライダー（24px〜150px）と、層を残したまま画像のみ ON/OFF できる「画像表示」パネルを装備。
-  - **右上（PyTorch コード）**: `x2 = self.model[2](x1)` 形式で順伝播を書き下し。ダブルクリックまたは行末の `⊞` で層内の PyTorch 演算へ展開可能。
+  - **右上（PyTorch / ONNX コード）**: `x2 = self.model[2](x1)` 形式で順伝播を書き下し。ダブルクリックまたは行末の `⊞` で層を展開でき、上部トグルから **ONNX 原始演算**（`*.onnx` と完全同一のノード・属性・重み統計）と **PyTorch 演算**を切り替え可能。すべて展開 / すべて折りたたみにも対応。
   - **右下（実際の値）**: 各層の出力特徴マップ（上位 8 チャンネル）、自己注意（C2PSA / PSA）の注意重み、Head 出力（確信度マップ・DFL / 直接回帰・NMS・インスタンスマスク・17 関節骨格）を表示。
 - **全 80 クラス（`80ch`）選択・HiResCAM 連動**: プルダウンまたは検索・並び替え付きの「80ch 一覧」から任意のクラスを選ぶと、中間層の HiResCAM 寄与マップ・上位チャンネル・自己注意・Head 出力が選択クラスのみに切り替わります。
 - **キーボード操作**: `↑` / `↓` で層（展開中は内部演算）を移動、`Enter` で展開・折りたたみ。
@@ -66,11 +66,12 @@ uv run python -m http.server -d docs
 uv venv
 uv pip install ultralytics
 
-# 1. モデル全体の特徴マップ・HiResCAM・PyTorch 演算トレースを抽出
+# 1. モデル全体の特徴マップ・HiResCAM・PyTorch / ONNX 演算トレースを抽出
 #    --model: yolo11 / yolo11_seg / yolo11_pose / yolov8 / yolov8_seg / yolov8_pose /
 #             yolov9 / yolov10 / yolo26 / yolo26_seg / yolo26_pose
 uv run python scripts/extract.py --model yolo11
 uv run python scripts/trace_ops.py --model yolo11
+uv run python scripts/trace_onnx.py --model yolo11   # 全モデル一括は --all
 
 # 2. Head 専用データ（PyTorch 関数レベル含む）を抽出
 uv run python scripts/extract_detect.py --model yolo11          # yolov8 / yolov9 / yolov10 / yolo11 / yolo26
@@ -106,6 +107,7 @@ uv run python scripts/export_onnx.py
 │   ├── common.py                     # モデル定義・画像エンコード・NMS・PyTorch 関数分解ヘルパー
 │   ├── extract.py                    # 全層特徴マップ・HiResCAM・注意・検出/マスク/骨格の抽出
 │   ├── trace_ops.py                  # 順伝播の PyTorch 演算トレースと途中出力の保存
+│   ├── trace_onnx.py                 # *.onnx と完全同一の ONNX 原始演算グラフを抽出
 │   ├── extract_detect.py             # Detect Head（v8 / v9 / v10 / 11 / 26）の中間層＋関数抽出
 │   ├── extract_segment_head.py       # Segment / Segment26 Head（v8 / 11 / 26）の中間層＋関数抽出
 │   ├── extract_pose_head.py          # Pose / Pose26 Head（v8 / 11 / 26）の中間層＋関数抽出

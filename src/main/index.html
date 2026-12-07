@@ -13,6 +13,8 @@
         </label>
         <button type="button" class="pill-btn" id="layer-vis-btn" aria-expanded="false" title="左図で画像を表示する中間層を選ぶ">画像表示</button>
         <button type="button" class="cls-pill" id="diag-cls" hidden title="クリックで全クラス表示に戻す"></button>
+        <span class="gran-ctl" title="展開時の演算粒度を切替"><span class="seg" role="group" aria-label="展開粒度"><button type="button" id="gran-onnx" class="active">ONNX</button><button type="button" id="gran-pt">PyTorch</button></span></span>
+        <button type="button" class="expand-pill" id="expand-all" title="全層を現在の粒度で展開">すべて展開</button>
         <button type="button" class="collapse-pill" id="collapse-all" hidden>すべて折りたたむ</button>
       </div>
       <div class="layer-drawer" id="layer-drawer" hidden>
