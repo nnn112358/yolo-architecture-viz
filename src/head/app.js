@@ -1,4 +1,5 @@
 const D = /*__HEAD_DATA__*/;
+const HEAD_ONNX = /*__HEAD_ONNX__*/;
 const IS_POSE = D.headType === "pose";
 const IS_SEG = D.headType === "seg";
 const REG_MAX = D.regMax ?? 16;
@@ -10,8 +11,28 @@ const overlay = (canvas, heatSrc, alpha = 0.68, size = 640) => overlayImg(canvas
 
 function hl(t) {
   const h = t.indexOf("#"), code = h < 0 ? t : t.slice(0, h), cm = h < 0 ? "" : t.slice(h);
-  const c = esc(code).replace(/(\b(?:F|torch)\.\w+|\.(?:view|softmax|sigmoid|sum)(?=\())/g, m => `<span class="f">${m}</span>`);
+  const c = esc(code).replace(/(\b(?:F|torch|nn|onnx)\.\w+|\.(?:view|softmax|sigmoid|sum)(?=\())|(\b(?:x\d*(?:_\d+)?|o\d+(?:_\d+)?)\b)/g,
+    (m, f, v) => f ? `<span class="f">${f}</span>` : `<span class="v">${v}</span>`);
   return c + (cm ? `<span class="c">${esc(cm)}</span>` : "");
+}
+const UFAM = {
+  conv: "conv", convtranspose: "conv", concat: "structure", split: "structure", slice: "structure",
+  reshape: "structure", transpose: "structure", resize: "structure",
+  add: "ff", sub: "ff", mul: "ff", div: "ff",
+  maxpool: "router", averagepool: "router", matmul: "attention", softmax: "attention", sigmoid: "output",
+};
+function onnxLabel(u) {
+  if (u.onnxOp === "Conv") {
+    const [, k] = /^(\d+×\d+)/.exec(u.cmt || "") || [];
+    return `Conv${k ? " " + k : ""}${u.cmt.includes("s2") ? " s2" : ""}${u.cmt.includes("dw") ? " dw" : ""}`;
+  }
+  if (u.onnxOp === "ConvTranspose") {
+    const [, k] = /^(\d+×\d+)/.exec(u.cmt || "") || [];
+    const up = /↑\d+/.exec(u.cmt || "");
+    return `ConvT${k ? " " + k : ""}${up ? " " + up[0] : ""}`;
+  }
+  if (u.onnxOp === "Resize") return "Resize ×2";
+  return ({ Add: "+ Add", Sub: "− Sub", Mul: "× Mul", Div: "÷ Div", Sigmoid: "Sigmoid", Softmax: "Softmax", Concat: "Concat", Split: "Split", Slice: "Slice", Reshape: "Reshape", Transpose: "Transpose" })[u.onnxOp] || u.onnxOp;
 }
 
 /* ================= 状態 ================= */
@@ -28,6 +49,7 @@ const CAM_STAGES = new Set([
 ]);
 
 let selScale = IS_SEG ? 0 : 2, selStage = IS_POSE ? "kpt" : IS_SEG ? "proto_cv3" : "cv3_2", selFn = null, selCls = null, selInst = 0, showAllProtos = false, mode = "sel", showHeat = false;
+let gran = "onnx"; // "onnx" (ONNX 原始演算粒度) | "pytorch" (PyTorch 関数粒度)
 let thumbSize = IS_SEG ? 32 : IS_POSE ? 36 : 44;
 const expandedStages = new Set();
 
@@ -40,8 +62,14 @@ const stageFam = sid => sid === "in" ? "structure"
   : (sid === "dfl" || sid.startsWith("proto_")) ? "router"
   : sid.startsWith("cv2") ? "ff"
   : sid.startsWith("cv4") ? "attention" : "conv";
-const fnListOf = (s, sid) => (D.scales[s].stages[sid] && D.scales[s].stages[sid].funcs) || [];
-const tup = a => "(" + a.join(",") + ")";
+const ptFnListOf = (s, sid) => (D.scales[s].stages[sid] && D.scales[s].stages[sid].funcs) || [];
+const onnxListOf = (s, sid) => (HEAD_ONNX.scales[s] && HEAD_ONNX.scales[s][sid]) || [];
+const fnListOf = (s, sid) => gran === "onnx" ? onnxListOf(s, sid) : ptFnListOf(s, sid);
+const PT_FN_TOTAL = D.stageOrder.reduce((acc, sid) => {
+  const shared = sid === "dfl" || sid === "sig" || sid === "kpt" || sid.startsWith("proto_");
+  return acc + (shared ? ptFnListOf(0, sid).length : [0, 1, 2].reduce((a, s) => a + ptFnListOf(s, sid).length, 0));
+}, 0);
+const tup = a => !a ? "unknown" : a.length ? "(" + a.join(",") + ")" : "scalar";
 function fnResolved(s, sid, k) {
   const st = D.scales[s].stages[sid], fn = st && st.funcs && st.funcs[k];
   if (!fn) return null;
@@ -57,10 +85,18 @@ function fnResolved(s, sid, k) {
 }
 function activeMapSrc() {
   if (selFn !== null && selStage !== "out") {
-    const fd = fnResolved(selScale, selStage, selFn);
-    if (fd && fd.mean) return fd.mean;
+    if (gran === "onnx") {
+      const op = onnxListOf(selScale, selStage)[selFn];
+      if (op && op.ptFn !== null && op.ptFn !== undefined) {
+        const fd = fnResolved(selScale, selStage, op.ptFn);
+        if (fd && fd.mean) return fd.mean;
+      }
+    } else {
+      const fd = fnResolved(selScale, selStage, selFn);
+      if (fd && fd.mean) return fd.mean;
+    }
   }
-  return stageMapSrc(selScale, selStage);
+  return selStage === "out" ? BLANK_IMG : stageMapSrc(selScale, selStage);
 }
 
 function stageMapSrc(s, sid) {
@@ -131,7 +167,9 @@ function layout() {
     });
     colBot.push(y - gapY);
   });
-  const outY = Math.max(...colBot) + 34, outW = Math.max(nw + 84, 290), outH = 58;
+  const outY = Math.max(...colBot) + 34, outW = Math.max(nw + 84, 290);
+  const outFns = fnListOf(selScale, "out");
+  const outH = (expandedStages.has("out") && outFns.length) ? FN_HEAD + outFns.length * FN_H + (outFns.length - 1) * FN_GAP + FN_PAD : 58;
   box.out = { x: midCx - outW / 2, y: outY, w: outW, h: outH, cx: midCx };
   return { box, branchTop, colX, colBot, nw, nh, gapY, W: totalW, H: outY + outH + 22 };
 }
@@ -177,32 +215,51 @@ function renderDiagram() {
   });
 
   for (const sid of D.stageOrder) {
-    const st = sc.stages[sid], b = G.box[sid], fns = st.funcs || [];
+    const st = sc.stages[sid], b = G.box[sid], fns = fnListOf(selScale, sid);
     if (expandedStages.has(sid) && fns.length) {
       const litOuter = selStage === sid && selFn === null ? " lit" : "";
       s += `<g class="fam-${stageFam(sid)}"><rect class="fn-outer${litOuter}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="7" data-st="${sid}"/>`;
-      s += `<text class="fn-head" x="${b.x + 8}" y="${b.y + 15}" data-st="${sid}">${esc(st.title)}</text>`;
+      s += `<text class="fn-head" x="${b.x + 8}" y="${b.y + 15}" data-st="${sid}">${esc(st.title)}${gran === "onnx" ? ` · ONNX (${fns.length})` : ""}</text>`;
       s += `<text class="fn-close" data-exp-st="${sid}" x="${b.x + b.w - 7}" y="${b.y + 15}" text-anchor="end" title="折りたたむ">⊟</text></g>`;
       const pad = 7, fw = b.w - pad * 2, fx = b.x + pad;
       fns.forEach((fn, k) => {
         const fy = b.y + FN_HEAD + k * (FN_H + FN_GAP), litFn = selStage === sid && selFn === k ? " lit" : "";
-        const fd = fnResolved(selScale, sid, k), ftk = `fn:${selScale}:${sid}:${k}`;
         if (k > 0) s += `<path class="edge" d="M${b.cx},${fy - FN_GAP} L${b.cx},${fy - 2}" marker-end="url(#ar)"/>`;
-        s += `<g class="node fn-node fam-${fn.fam || "structure"}${litFn}" data-st="${sid}" data-fn="${k}"><title>${esc(fn.op + " — " + fn.code)}</title>`;
-        s += `<rect class="face" x="${fx}" y="${fy}" width="${fw}" height="${FN_H}" rx="5"/>`;
-        const ts = 24, tx = fx + (5 + ts + 5 + fw - 4) / 2;
-        s += `<image data-fn-thumb="${sid}:${k}" x="${fx + 5}" y="${fy + 5}" width="${ts}" height="${ts}" href="${svgThumb[ftk] || fd.mean || BLANK_IMG}" preserveAspectRatio="none"/>`;
-        s += `<text class="fn-label" x="${tx}" y="${fy + 14}" text-anchor="middle">${esc(fn.label)}</text>`;
-        s += `<text class="fn-shape" x="${tx}" y="${fy + 27}" text-anchor="middle">${esc(tup(fn.outShape))}</text></g>`;
+        if (gran === "onnx") {
+          const pf = fn.ptFn !== null && fn.ptFn !== undefined ? fnResolved(selScale, sid, fn.ptFn) : null;
+          const fam = UFAM[fn.kind] || "structure";
+          const ftk = pf ? `fn:${selScale}:${sid}:${fn.ptFn}` : null;
+          s += `<g class="node fn-node fam-${fam}${litFn}" data-st="${sid}" data-fn="${k}"><title>${esc(fn.onnxOp + " (" + fn.onnxName + ") — " + fn.lhs + " = " + fn.rhs)}</title>`;
+          s += `<rect class="face" x="${fx}" y="${fy}" width="${fw}" height="${FN_H}" rx="${fn.kind === "conv" || fn.kind === "convtranspose" ? 4 : 12}"/>`;
+          if (pf && pf.mean) {
+            const ts = 24, tx = fx + (5 + ts + 5 + fw - 4) / 2;
+            s += `<image data-fn-thumb="${sid}:${fn.ptFn}" x="${fx + 5}" y="${fy + 5}" width="${ts}" height="${ts}" href="${svgThumb[ftk] || pf.mean}" preserveAspectRatio="none"/>`;
+            s += `<text class="fn-label" x="${tx}" y="${fy + 14}" text-anchor="middle">${esc(onnxLabel(fn))}</text>`;
+            s += `<text class="fn-shape" x="${tx}" y="${fy + 27}" text-anchor="middle">${esc(fn.lhs)} · ${esc(tup(fn.out))}</text></g>`;
+          } else {
+            const tx = fx + fw / 2;
+            s += `<text class="fn-label" x="${tx}" y="${fy + 14}" text-anchor="middle">${esc(onnxLabel(fn))}</text>`;
+            s += `<text class="fn-shape" x="${tx}" y="${fy + 27}" text-anchor="middle">${esc(fn.lhs)} · ${esc(tup(fn.out))}</text></g>`;
+          }
+        } else {
+          const fd = fnResolved(selScale, sid, k), ftk = `fn:${selScale}:${sid}:${k}`;
+          s += `<g class="node fn-node fam-${fn.fam || "structure"}${litFn}" data-st="${sid}" data-fn="${k}"><title>${esc(fn.op + " — " + fn.code)}</title>`;
+          s += `<rect class="face" x="${fx}" y="${fy}" width="${fw}" height="${FN_H}" rx="5"/>`;
+          const ts = 24, tx = fx + (5 + ts + 5 + fw - 4) / 2;
+          s += `<image data-fn-thumb="${sid}:${k}" x="${fx + 5}" y="${fy + 5}" width="${ts}" height="${ts}" href="${svgThumb[ftk] || fd.mean || BLANK_IMG}" preserveAspectRatio="none"/>`;
+          s += `<text class="fn-label" x="${tx}" y="${fy + 14}" text-anchor="middle">${esc(fn.label)}</text>`;
+          s += `<text class="fn-shape" x="${tx}" y="${fy + 27}" text-anchor="middle">${esc(tup(fn.outShape))}</text></g>`;
+        }
       });
       continue;
     }
     const lit = selStage === sid && selFn === null ? " lit" : "";
     const tk = stageThumbKey(selScale, sid), src = stageMapSrc(selScale, sid);
     const subTxt = `${st.C}ch · ${st.H}×${st.W}${st.params ? ` · ${fmt(st.params)}p` : ""}`;
-    s += `<g class="node fam-${stageFam(sid)}${lit}" data-st="${sid}"><title>${esc(st.title)} (${esc(st.op)})${fns.length ? " — ダブルクリックで PyTorch 関数に展開" : ""}</title>`;
+    const expHint = gran === "onnx" ? `ONNX 演算（${fns.length} 個）に展開` : `PyTorch 関数（${fns.length} 個）に展開`;
+    s += `<g class="node fam-${stageFam(sid)}${lit}" data-st="${sid}"><title>${esc(st.title)} (${esc(st.op)})${fns.length ? " — ダブルクリックで " + expHint : ""}</title>`;
     s += `<rect class="face" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6"/>`;
-    if (fns.length) s += `<text class="exp" data-exp-st="${sid}" x="${b.x + b.w - 6}" y="${b.y + 13}" text-anchor="end" title="PyTorch 関数（${fns.length} 個）に展開">⊞</text>`;
+    if (fns.length) s += `<text class="exp" data-exp-st="${sid}" x="${b.x + b.w - 6}" y="${b.y + 13}" text-anchor="end" title="${expHint}">⊞</text>`;
     if (stack) {
       s += `<text class="label" x="${b.cx}" y="${b.y + 15}" text-anchor="middle">${esc(st.title)}</text>`;
       s += `<image data-thumb="${sid}" x="${b.cx - thumbSize / 2}" y="${b.y + 21}" width="${thumbSize}" height="${thumbSize}" href="${svgThumb[tk] || src}" preserveAspectRatio="none"/>`;
@@ -216,22 +273,40 @@ function renderDiagram() {
     s += `</g>`;
   }
 
-  const ob = G.box.out, fBoxes = filteredBoxes();
-  const outSub = IS_POSE
-    ? `(${OUT_SHAPE.join(", ")}) → 人物 ${D.boxes.length} 人 · 17 関節骨格`
-    : IS_SEG
-      ? `(${OUT_SHAPE.join(", ")}) + 32 masks → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`
-      : `(${OUT_SHAPE.join(", ")}) → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`;
-  s += `<g class="node fam-output${selStage === "out" ? " lit" : ""}" data-st="out"><title>3 スケールの出力を結合して NMS</title>`;
-  s += `<rect class="face" x="${ob.x}" y="${ob.y}" width="${ob.w}" height="${ob.h}" rx="7"/>`;
-  s += `<text class="label" x="${ob.cx}" y="${ob.y + 23}" text-anchor="middle">3 スケール結合 → NMS${IS_POSE ? " & 骨格" : IS_SEG ? " & マスク合成" : ""}</text>`;
-  s += `<text class="sub-l" x="${ob.cx}" y="${ob.y + 41}" text-anchor="middle">${outSub}</text></g>`;
+  const ob = G.box.out, fBoxes = filteredBoxes(), outFns = fnListOf(selScale, "out");
+  if (expandedStages.has("out") && outFns.length) {
+    const litOuter = selStage === "out" && selFn === null ? " lit" : "";
+    s += `<g class="fam-output"><rect class="fn-outer${litOuter}" x="${ob.x}" y="${ob.y}" width="${ob.w}" height="${ob.h}" rx="7" data-st="out"/>`;
+    s += `<text class="fn-head" x="${ob.x + 8}" y="${ob.y + 15}" data-st="out">3 スケール結合 · ONNX (${outFns.length})</text>`;
+    s += `<text class="fn-close" data-exp-st="out" x="${ob.x + ob.w - 7}" y="${ob.y + 15}" text-anchor="end" title="折りたたむ">⊟</text></g>`;
+    const pad = 7, fw = ob.w - pad * 2, fx = ob.x + pad;
+    outFns.forEach((fn, k) => {
+      const fy = ob.y + FN_HEAD + k * (FN_H + FN_GAP), litFn = selStage === "out" && selFn === k ? " lit" : "";
+      const fam = UFAM[fn.kind] || "output";
+      if (k > 0) s += `<path class="edge" d="M${ob.cx},${fy - FN_GAP} L${ob.cx},${fy - 2}" marker-end="url(#ar)"/>`;
+      s += `<g class="node fn-node fam-${fam}${litFn}" data-st="out" data-fn="${k}"><title>${esc(fn.onnxOp + " (" + fn.onnxName + ") — " + fn.lhs + " = " + fn.rhs)}</title>`;
+      s += `<rect class="face" x="${fx}" y="${fy}" width="${fw}" height="${FN_H}" rx="12"/>`;
+      s += `<text class="fn-label" x="${fx + fw / 2}" y="${fy + 14}" text-anchor="middle">${esc(onnxLabel(fn))}</text>`;
+      s += `<text class="fn-shape" x="${fx + fw / 2}" y="${fy + 27}" text-anchor="middle">${esc(fn.lhs)} · ${esc(tup(fn.out))}</text></g>`;
+    });
+  } else {
+    const outSub = IS_POSE
+      ? `(${OUT_SHAPE.join(", ")}) → 人物 ${D.boxes.length} 人 · 17 関節骨格`
+      : IS_SEG
+        ? `(${OUT_SHAPE.join(", ")}) + 32 masks → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`
+        : `(${OUT_SHAPE.join(", ")}) → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`;
+    s += `<g class="node fam-output${selStage === "out" && selFn === null ? " lit" : ""}" data-st="out"><title>3 スケールの出力を結合して NMS${outFns.length ? " — ダブルクリックで ONNX 演算に展開" : ""}</title>`;
+    s += `<rect class="face" x="${ob.x}" y="${ob.y}" width="${ob.w}" height="${ob.h}" rx="7"/>`;
+    if (outFns.length) s += `<text class="exp" data-exp-st="out" x="${ob.x + ob.w - 6}" y="${ob.y + 13}" text-anchor="end" title="ONNX 演算（${outFns.length} 個）に展開">⊞</text>`;
+    s += `<text class="label" x="${ob.cx}" y="${ob.y + 23}" text-anchor="middle">3 スケール結合 → NMS${IS_POSE ? " & 骨格" : IS_SEG ? " & マスク合成" : ""}</text>`;
+    s += `<text class="sub-l" x="${ob.cx}" y="${ob.y + 41}" text-anchor="middle">${outSub}</text></g>`;
+  }
 
   const el = $("canvas");
   el.innerHTML = `<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${G.W} ${G.H}">${s}</svg>`;
   fit();
   const expBtn = $("expand-all-fn");
-  expBtn.textContent = expandedStages.size ? "⊟ 関数を折りたたむ" : "⊞ 関数展開";
+  expBtn.textContent = expandedStages.size ? "⊟ 折りたたむ" : (gran === "onnx" ? "⊞ ONNX 展開" : "⊞ 関数展開");
   expBtn.classList.toggle("active", expandedStages.size > 0);
   for (const btn of $("scale-seg").querySelectorAll("button")) btn.classList.toggle("active", +btn.dataset.scale === selScale);
   const dc = $("diag-cls");
@@ -332,17 +407,83 @@ function renderValues() {
     <canvas id="in-canvas" width="640" height="640"></canvas>
     <div class="mini-row"><button type="button" class="mini${showHeat && !isOut ? "" : " active"}" data-heat="0">入力と検出</button>${!isOut ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">${selFn !== null ? "この関数の反応を重ねる" : "この層の反応を重ねる"}</button>` : ""}</div>
     <div class="tip">${esc(D.source)} · 元 ${D.orig[0]}×${D.orig[1]}<br>${sc.name} (${sc.H}×${sc.W} · ${sc.role})<br>${branchInfo}</div></div>`;
-  const detailHtml = isOut ? outDetail() : (selFn !== null && fnResolved(selScale, selStage, selFn) ? fnDetail(sc, selStage, selFn) : stageDetail(sc, selStage));
+  const detailHtml = selFn !== null
+    ? (gran === "onnx" && onnxListOf(selScale, selStage)[selFn]
+      ? onnxFnDetail(sc, selStage, selFn)
+      : (!isOut && fnResolved(selScale, selStage, selFn) ? fnDetail(sc, selStage, selFn) : (isOut ? outDetail() : stageDetail(sc, selStage))))
+    : (isOut ? outDetail() : stageDetail(sc, selStage));
   body.innerHTML = `<div class="val-layout">${card}<div class="detail">${detailHtml}</div></div>`;
   fillValues();
 }
 
 function renderFnStrip(sc, sid) {
-  const fns = (sc.stages[sid] && sc.stages[sid].funcs) || [];
+  const fns = fnListOf(selScale, sid);
   if (!fns.length) return "";
   const isExp = expandedStages.has(sid);
+  if (gran === "onnx") {
+    const chips = fns.map((u, k) => `<button type="button" class="fn-chip fam-${UFAM[u.kind] || "structure"}${selFn === k ? " active" : ""}" data-pick-fn="${k}" title="${esc(u.onnxName + " · " + u.lhs + " = " + u.rhs)}">${k + 1}. ${esc(onnxLabel(u))}</button>`).join(`<span class="arr">→</span>`);
+    return `<div class="fn-strip"><span class="lbl">ONNX 演算 (${fns.length} · ${esc(HEAD_ONNX.file)}):</span>${chips}<button type="button" class="act-btn" data-exp-st="${sid}" style="margin-left:auto">${isExp ? "⊟ 左図を折りたたむ" : "⊞ 左図で展開"}</button></div>`;
+  }
   const chips = fns.map((fn, k) => `<button type="button" class="fn-chip fam-${fn.fam || "structure"}${selFn === k ? " active" : ""}" data-pick-fn="${k}" title="${esc(fn.code)}">${k + 1}. ${esc(fn.label)}</button>`).join(`<span class="arr">→</span>`);
   return `<div class="fn-strip"><span class="lbl">PyTorch 関数 (${fns.length}):</span>${chips}<button type="button" class="act-btn" data-exp-st="${sid}" style="margin-left:auto">${isExp ? "⊟ 左図を折りたたむ" : "⊞ 左図で展開"}</button></div>`;
+}
+
+function onnxFnDetail(sc, sid, k) {
+  const ops = onnxListOf(selScale, sid), u = ops[k];
+  const st = sid === "out" ? null : sc.stages[sid];
+  const title = sid === "out" ? "3 スケール結合" : st.title;
+  const fam = UFAM[u.kind] || "structure";
+  let d = `<div class="hdr fam-${fam}"><span class="badge">${sid === "out" ? HEAD_NAME : `${sc.name} · ${esc(title)}`} → ${esc(u.onnxOp)}</span><span class="spec">${esc(onnxLabel(u))}</span><button type="button" class="act-btn" data-fn-back="1">↑ ${esc(title)} 全体に戻る</button></div>`;
+  d += renderFnStrip(sc, sid);
+  d += `<div class="onnx-path">${esc(u.onnxName)}${u.shared && !sid.startsWith("proto_") && sid !== "out" ? " · （3 スケール結合後の共有演算）" : ""}</div>`;
+  d += `<div class="codeline">${hl(`${u.lhs} = ${u.rhs}`)}</div>`;
+  d += `<div class="formula">出力 ${tup(u.out)}${u.params ? ` · ${fmt(u.params)} params` : ""} · L${HEAD_ONNX.layer} (${esc(HEAD_ONNX.file)} ノード #${u.u})</div>`;
+
+  const attrEntries = Object.entries(u.attrs || {});
+  if (attrEntries.length) {
+    d += `<div class="sec">ONNX Attributes (${attrEntries.length})</div><div class="onnx-kv">`;
+    for (const [ak, av] of attrEntries) {
+      d += `<span><b>${esc(ak)}</b>${esc(Array.isArray(av) ? "[" + av.join(", ") + "]" : String(av))}</span>`;
+    }
+    d += `</div>`;
+  }
+
+  d += `<div class="sec">ONNX Inputs (${u.inputs.length}) &amp; Outputs (${u.outputs.length})</div><table class="ops">`;
+  for (const inp of u.inputs) {
+    const sh = inp.shape ? tup(inp.shape) : "unknown";
+    const initBadge = inp.init ? `<span class="onnx-init-tag">WEIGHT · ${fmt(inp.init.params)} params</span>` : "";
+    const stHtml = inp.init && inp.init.stats
+      ? `<div class="onnx-stats">min=${inp.init.stats.min} · max=${inp.init.stats.max} · mean=${inp.init.stats.mean} · std=${inp.init.stats.std}</div>`
+      : "";
+    d += `<tr><td class="fn">IN</td><td><div><b>${esc(inp.name)}</b>${initBadge}</div><div style="color:var(--muted)">${esc(inp.dtype)} ${esc(sh)}</div>${stHtml}</td></tr>`;
+  }
+  for (const out of u.outputs) {
+    const sh = out.shape ? tup(out.shape) : "unknown";
+    d += `<tr><td class="fn">OUT</td><td><div><b>${esc(out.name)}</b></div><div style="color:var(--muted)">${esc(out.dtype)} ${esc(sh)}</div></td></tr>`;
+  }
+  d += `</table>`;
+
+  const fd = (sid !== "out" && u.ptFn !== null && u.ptFn !== undefined) ? fnResolved(selScale, sid, u.ptFn) : null;
+  if (fd) {
+    d += `<div class="sec">対応する PyTorch 出力（${esc(fd.op)}）${tup(fd.outShape)}</div>`;
+    d += `<div class="codeline">${hl(fd.code)}</div>`;
+    d += `<div class="tensors">`;
+    d += `<div class="tbox"><div class="t">${esc(fd.op)} 出力マップ</div>${canv(`data-fn-main="1"`, 136)}</div>`;
+    d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-fn-ov="1"`, 136)}</div>`;
+    if (fd.stats) d += `<div class="tbox dfl">${histSVG(fd.stats, "値の分布（橙線 = 0）")}</div>`;
+    (fd.ch || []).forEach((c, ci) => { d += `<div class="tbox"><div class="t">ch ${c.idx}</div>${canv(`data-fn-ch="${ci}"`, 84)}</div>`; });
+    d += `</div>`;
+  }
+
+  if (ops.length > 1) {
+    d += `<div class="sec">${esc(title)} 内の全 ONNX 原始演算一覧（行クリックで切替）</div>`;
+    d += `<table class="fn-tbl"><thead><tr><th>#</th><th>ONNX Op</th><th>ノード名</th><th>出力 shape</th><th>params</th></tr></thead><tbody>`;
+    ops.forEach((o, oi) => {
+      d += `<tr class="fn-row${oi === k ? " active" : ""}" data-pick-fn="${oi}"><td>${oi + 1}</td><td><b>${esc(onnxLabel(o))}</b></td><td>${esc(o.onnxName)}</td><td>${esc(tup(o.out))}</td><td>${o.params ? fmt(o.params) : "0"}</td></tr>`;
+    });
+    d += `</tbody></table>`;
+  }
+  return d;
 }
 
 function fnDetail(sc, sid, k) {
@@ -498,7 +639,8 @@ function stageDetail(sc, sid) {
 function outDetail() {
   const cd = clsData(), fCands = filteredCands(), fBoxes = filteredBoxes(), f = cd ? cd.dfl : D.dfl;
   let d = `<div class="hdr fam-output"><span class="badge">${HEAD_NAME} 最終出力 &amp; NMS</span><span class="spec">(${OUT_SHAPE.join(", ")})</span></div>`;
-  d += `<div class="formula">${HEAD_NAME} 全体パラメータ: ${fmt(D.detectParams)} · P3 (6400) + P4 (1600) + P5 (400) = 8400 アンカー</div>`;
+  d += `<div class="formula">${HEAD_NAME} 全体パラメータ: ${fmt(D.detectParams)} · ONNX ${HEAD_ONNX.total} ops (${esc(HEAD_ONNX.file)}) · P3 (6400) + P4 (1600) + P5 (400) = 8400 アンカー</div>`;
+  d += renderFnStrip(curScale(), "out");
   d += renderQuickBar();
   d += `<div class="sec">${IS_POSE ? "person 確信度（解像度ごと）" : (cd ? `ch ${cd.id}「${esc(cd.name)}」の確信度（3 スケール共通基準）` : "全 80 クラスの最大確信度（解像度ごと）")}</div><div class="tensors">`;
   D.scales.forEach((sc, s) => { d += `<div class="tbox"><div class="t">${sc.name} · ${sc.H}×${sc.W} · 最大 ${fmtScore(cd ? cd.scales[s].maxscore : sc.maxscore)}</div>${canv(`data-out-lv="${s}"`, 148)}</div>`; });
@@ -597,7 +739,13 @@ async function fillValues() {
     else overlay(ic, null).then(g => drawTarget(g, 1, 4, true, true));
   }
   if (selStage !== "out" && selFn !== null) {
-    const fd = fnResolved(selScale, selStage, selFn);
+    let fd = null;
+    if (gran === "onnx") {
+      const op = onnxListOf(selScale, selStage)[selFn];
+      if (op && op.ptFn !== null && op.ptFn !== undefined) fd = fnResolved(selScale, selStage, op.ptFn);
+    } else {
+      fd = fnResolved(selScale, selStage, selFn);
+    }
     if (fd) {
       for (const c of body.querySelectorAll("canvas[data-fn-main]")) colorized(fd.mean, c);
       for (const c of body.querySelectorAll("canvas[data-fn-ov]")) overlay(c, fd.mean, 0.72, 320).then(g => drawTarget(g, 0.5, 1.8, false, !IS_SEG));
@@ -672,7 +820,15 @@ function badge() {
 }
 function strip() {
   const sc = curScale(), el = $("calc-strip");
-  if (selStage === "out") { el.innerHTML = `${HEAD_NAME} 出力 · (${OUT_SHAPE.join(", ")}) <span class="m">· P3 (6400) + P4 (1600) + P5 (400) → NMS · 合計 ${fmt(D.detectParams)} params</span>`; return; }
+  if (selFn !== null && gran === "onnx") {
+    const u = onnxListOf(selScale, selStage)[selFn];
+    if (u) {
+      const ttl = selStage === "out" ? HEAD_NAME : `${sc.name} · ${sc.stages[selStage].title}`;
+      el.innerHTML = `${esc(ttl)} → <b>${esc(u.onnxOp)}</b> (${esc(u.onnxName)}) <span class="m">· ${esc(u.lhs)} = ${esc(u.rhs)} · ${tup(u.out)}${u.params ? ` · ${fmt(u.params)} params` : ""}</span>`;
+      return;
+    }
+  }
+  if (selStage === "out") { el.innerHTML = `${HEAD_NAME} 出力 · (${OUT_SHAPE.join(", ")}) <span class="m">· P3 (6400) + P4 (1600) + P5 (400) → NMS · ONNX ${HEAD_ONNX.total} ops · 合計 ${fmt(D.detectParams)} params</span>`; return; }
   const st = sc.stages[selStage];
   if (selFn !== null) {
     const fd = fnResolved(selScale, selStage, selFn);
@@ -712,12 +868,39 @@ $("canvas").addEventListener("dblclick", e => {
   const n = e.target.closest(".node[data-st], .fn-outer[data-st]");
   if (n) toggleExpandStage(n.dataset.st);
 });
+function setGran(next) {
+  if (gran === next) return;
+  const prevFn = selFn;
+  gran = next;
+  $("gran-onnx").classList.toggle("active", gran === "onnx");
+  $("gran-pt").classList.toggle("active", gran === "pytorch");
+  if (gran === "pytorch") expandedStages.delete("out");
+  if (prevFn !== null) {
+    if (gran === "pytorch") {
+      const ou = onnxListOf(selScale, selStage)[prevFn];
+      selFn = (selStage !== "out" && ou && ou.ptFn !== null && ou.ptFn !== undefined && ptFnListOf(selScale, selStage)[ou.ptFn]) ? ou.ptFn : null;
+    } else {
+      const idx = onnxListOf(selScale, selStage).findIndex(o => o.ptFn === prevFn);
+      selFn = idx >= 0 ? idx : null;
+    }
+  }
+  renderAll();
+}
+$("gran-onnx").onclick = () => setGran("onnx");
+$("gran-pt").onclick = () => setGran("pytorch");
 $("expand-all-fn").onclick = () => {
   if (expandedStages.size) { expandedStages.clear(); selFn = null; }
-  else { for (const sid of D.stageOrder) if (fnListOf(selScale, sid).length) expandedStages.add(sid); }
+  else { for (const sid of [...D.stageOrder, "out"]) if (fnListOf(selScale, sid).length) expandedStages.add(sid); }
   renderAll();
 };
-$("scale-seg").addEventListener("click", e => { const b = e.target.closest("button[data-scale]"); if (b) { selScale = +b.dataset.scale; renderAll(); } });
+$("scale-seg").addEventListener("click", e => {
+  const b = e.target.closest("button[data-scale]");
+  if (b) {
+    selScale = +b.dataset.scale;
+    if (selFn !== null && selFn >= fnListOf(selScale, selStage).length) selFn = null;
+    renderAll();
+  }
+});
 $("thumb-size").addEventListener("input", e => { thumbSize = +e.target.value; $("thumb-val").textContent = thumbSize + "px"; renderDiagram(); });
 $("val-body").addEventListener("click", e => {
   const ex = e.target.closest("[data-exp-st]"); if (ex) { toggleExpandStage(ex.dataset.expSt); return; }
@@ -740,7 +923,7 @@ addEventListener("keydown", e => {
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     const d = e.key === "ArrowDown" ? 1 : -1;
-    const fns = selStage !== "out" && expandedStages.has(selStage) ? fnListOf(selScale, selStage) : [];
+    const fns = expandedStages.has(selStage) ? fnListOf(selScale, selStage) : [];
     if (fns.length) {
       const nextFn = selFn === null ? (d > 0 ? 0 : -1) : selFn + d;
       if (nextFn >= 0 && nextFn < fns.length) { selFn = nextFn; renderAll(); return; }
@@ -751,12 +934,14 @@ addEventListener("keydown", e => {
     selFn = null;
     renderAll();
   }
-  if (e.key === "Enter" && selStage !== "out") toggleExpandStage(selStage);
+  if (e.key === "Enter") toggleExpandStage(selStage);
 });
 
 $("head-title").textContent = D.title || "YOLO11n Detect Head";
 $("parent-link").href = D.parentPage || "yolo11_viz.html";
 $("parent-link").textContent = D.parentLabel || "← YOLO11n 全体";
+$("gran-onnx").textContent = `ONNX (${HEAD_ONNX.total})`;
+$("gran-pt").textContent = `PyTorch (${PT_FN_TOTAL})`;
 $("head-nav").innerHTML = [
   { key: "yolov8", label: "v8", file: "yolov8n_detect_head_viz.html", title: "YOLOv8n Detect Head" },
   { key: "yolov8_seg", label: "v8-seg", file: "yolov8n_segment_head_viz.html", title: "YOLOv8n-seg Segment Head" },

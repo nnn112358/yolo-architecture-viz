@@ -38,7 +38,7 @@ Ultralytics YOLO（**v8 / v9 / v10 / 11 / 26** · **Detect / Seg / Pose**）の�
 
 ### 2. Head 専用ページ（`*_head_viz.html`）
 - **ブランチ並列可視化**: スケール（`P3/8`, `P4/16`, `P5/32`）ごとに Box 枝（`cv2`）・Class 枝（`cv3`）・Mask 係数 / Pose 枝（`cv4`）・ProtoNet（`proto`）の中間出力と 3 スケール横並び比較マトリクスを表示。
-- **PyTorch 関数レベル展開**: 各層の `⊞`（または上部の「`⊞ 関数展開`」）で、`Conv` → `F.conv2d → F.batch_norm → F.silu`、`DFL` → `Tensor.view → Tensor.softmax → F.conv2d`、`Kpts Decode` → `view → offset → stride → sigmoid` まで分解し、関数ごとの出力マップ・値分布ヒストグラム・統計比較表を確認できます。
+- **ONNX 原始演算 / PyTorch 関数レベル展開切替**: 上部トグルで **ONNX 原始演算**（`*.onnx` の Head 層と完全同一の `Conv (BN融合) → Sigmoid → Mul`、`dfl`、`Proto26`、最終 `Concat` 等と Attributes・重み統計）と **PyTorch 関数**（`F.conv2d → F.batch_norm → F.silu`、`Tensor.view → Tensor.softmax → F.conv2d` 等）を切り替え、出力マップ・値分布ヒストグラム・ステップ比較表を確認できます。
 - **タスク別の詳細インスペクタ**:
   - **Detect / Segment**: 80 クラス選択と `cv2` / `cv3` / `cv4` / `ProtoNet` 内の逆伝播寄与、32ch マスク係数グラフとベースマスク合成結果。
   - **Pose**: COCO 17 関節の選択（`dx` / `dy` オフセット・可視確信度・`cv4` 内 HiResCAM）と検出人物ごとの 17 関節信頼度バー。

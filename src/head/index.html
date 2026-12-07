@@ -15,7 +15,8 @@
           <input type="range" id="thumb-size" min="28" max="140" step="2" value="44" aria-label="中間層の画像サイズ">
           <span class="val" id="thumb-val">44px</span>
         </label>
-        <button type="button" class="pill-btn" id="expand-all-fn" title="各層を PyTorch の関数（F.conv2d / F.batch_norm / F.silu 等）に展開・折りたたみ">⊞ 関数展開</button>
+        <span class="gran-ctl" title="展開時の演算粒度を切替"><span class="seg" role="group" aria-label="展開粒度"><button type="button" id="gran-onnx" class="active">ONNX</button><button type="button" id="gran-pt">PyTorch</button></span></span>
+        <button type="button" class="pill-btn" id="expand-all-fn" title="各層を現在の粒度（ONNX / PyTorch）で展開・折りたたみ">⊞ 展開</button>
         <button type="button" class="cls-pill" id="diag-cls" hidden title="クリックで全体表示に戻す"></button>
       </div>
       <div class="canvas" id="canvas" tabindex="0"></div>
