@@ -32,6 +32,14 @@ _ROLES23 = {
     "15": "小さい物体用（80×80）として Detect へ", "18": "中くらいの物体用（40×40）として Detect へ", "21": "大きい物体用（20×20）として Detect へ",
 }
 
+_COL22 = [0]*9 + [1]*6 + [2]*6 + [3]
+_ROW22 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 3, 5, 6, 7, 8, 9, 4]
+_COLS22 = ["BACKBONE (L0–L8)", "NECK · FPN 上向き (L9–L14)", "NECK · PAN 下向き (L15–L20)", "HEAD (L21)"]
+_ROLES22 = {
+    "4": "P3 として L13 でも使う", "6": "P4 として L10 でも使う", "8": "P5 として L19 でも使う", "11": "N4 として L16 でも使う",
+    "14": "小さい物体用（80×80）として Detect へ", "17": "中くらいの物体用（40×40）として Detect へ", "20": "大きい物体用（20×20）として Detect へ",
+}
+
 MODELS = {
     "yolo11": dict(
         id="yolo11", title="YOLO11n", task="detect", weights="yolo11n.pt", out_html="yolo11_viz.html", data_dir="data/yolo11",
@@ -56,6 +64,14 @@ MODELS = {
                "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
                "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
                "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Pose Head"],
+    ),
+    "yolo12": dict(
+        id="yolo12", title="YOLO12n", task="detect", weights="yolo12n.pt", out_html="yolo12_viz.html", data_dir="data/yolo12",
+        can_infer=False, attn_layer=8, col_of=_COL22, row_of=_ROW22, cols=_COLS22, roles=_ROLES22,
+        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "A2C2f · P4",
+               "Conv · P5/32", "A2C2f · P5", "Upsample ×2", "Concat (+P4)", "A2C2f · N4",
+               "Upsample ×2", "Concat (+P3)", "A2C2f · 出力 P3", "Conv s2", "Concat (+N4)", "A2C2f · 出力 P4",
+               "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Detect"],
     ),
     "yolo26": dict(
         id="yolo26", title="YOLO26n", task="detect", weights="yolo26n.pt", out_html="yolo26_viz.html", data_dir="data/yolo26",

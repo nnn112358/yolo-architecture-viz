@@ -37,21 +37,30 @@ n_layers = len(model.model)
 head_idx = n_layers - 1
 attn_layer = cfg["attn_layer"]
 
-# 注意重み（C2PSA / PSA がある場合のみ対象層から捕まえる）
+# 注意重み（C2PSA / PSA / A2C2f がある場合のみ対象層から捕まえる）
 attn_store = {}
 def attn_hook(mod, inp, out):
     t = inp[0]; B, C, H, W = t.shape; N_tok = H * W
-    qkv = mod.qkv(t)
-    q, k, v = qkv.view(B, mod.num_heads, mod.key_dim * 2 + mod.head_dim, N_tok).split(
-        [mod.key_dim, mod.key_dim, mod.head_dim], dim=2
-    )
-    attn_store["attn"] = ((q * mod.scale).transpose(-2, -1) @ k).softmax(-1)[0].detach()
+    if type(mod).__name__ == "AAttn":
+        qkv = mod.qkv(t).flatten(2).transpose(1, 2)
+        q, k, v = (
+            qkv.view(B, N_tok, mod.num_heads, mod.head_dim * 3)
+            .permute(0, 2, 3, 1)
+            .split([mod.head_dim, mod.head_dim, mod.head_dim], dim=2)
+        )
+        attn_store["attn"] = ((q * (mod.head_dim ** -0.5)).transpose(-2, -1) @ k).softmax(-1)[0].detach()
+    else:
+        qkv = mod.qkv(t)
+        q, k, v = qkv.view(B, mod.num_heads, mod.key_dim * 2 + mod.head_dim, N_tok).split(
+            [mod.key_dim, mod.key_dim, mod.head_dim], dim=2
+        )
+        attn_store["attn"] = ((q * mod.scale).transpose(-2, -1) @ k).softmax(-1)[0].detach()
     attn_store["hw"] = (H, W)
 
 attn_hooks = []
 if attn_layer is not None:
     for mm in model.model[attn_layer].modules():
-        if type(mm).__name__ == "Attention":
+        if type(mm).__name__ in ("Attention", "AAttn"):
             attn_hooks.append(mm.register_forward_hook(attn_hook))
             break
 

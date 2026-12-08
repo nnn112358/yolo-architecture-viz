@@ -951,6 +951,7 @@ $("head-nav").innerHTML = [
   { key: "yolo11", label: "11", file: "yolo11n_detect_head_viz.html", title: "YOLO11n Detect Head" },
   { key: "yolo11_seg", label: "11-seg", file: "yolo11n_segment_head_viz.html", title: "YOLO11n-seg Segment Head" },
   { key: "yolo11_pose", label: "11-pose", file: "yolo11n_pose_head_viz.html", title: "YOLO11n-pose Pose Head" },
+  { key: "yolo12", label: "12", file: "yolo12n_detect_head_viz.html", title: "YOLO12n Detect Head" },
   { key: "yolo26", label: "26", file: "yolo26n_detect_head_viz.html", title: "YOLO26n Detect Head" },
   { key: "yolo26_seg", label: "26-seg", file: "yolo26n_segment_head_viz.html", title: "YOLO26n-seg Segment26 Head" },
   { key: "yolo26_pose", label: "26-pose", file: "yolo26n_pose_head_viz.html", title: "YOLO26n-pose Pose26 Head" },

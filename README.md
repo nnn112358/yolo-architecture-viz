@@ -1,12 +1,12 @@
 # YOLO Architecture Viz
 
-Ultralytics YOLO（**v8 / v9 / v10 / 11 / 26** · **Detect / Seg / Pose**）の順伝播を、**層の図・PyTorch コード・実際のテンソル値**の 3 画面で対応付けて確認できる静的 HTML 可視化ツールです。
+Ultralytics YOLO（**v8 / v9 / v10 / 11 / 12 / 26** · **Detect / Seg / Pose**）の順伝播を、**層の図・PyTorch コード・実際のテンソル値**の 3 画面で対応付けて確認できる静的 HTML 可視化ツールです。
 
 - **公開ページ（GitHub Pages）**: https://nnn112358.github.io/yolo-architecture-viz/
 
 ---
 
-## 対応モデル・ページ一覧（全 22 ページ）
+## 対応モデル・ページ一覧（全 24 ページ）
 
 各ページ上部のナビゲーションバーから、モデル・タスク間および対応する Head 詳細ページへ相互に切り替えられます。
 
@@ -20,6 +20,7 @@ Ultralytics YOLO（**v8 / v9 / v10 / 11 / 26** · **Detect / Seg / Pose**）の�
 | **YOLO11n** | Detect | [yolo11_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo11_viz.html) | [yolo11n_detect_head_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo11n_detect_head_viz.html) | 24 層 · `C3k2` / `C2PSA` · DWConv `cv3` · ブラウザ推論対応 |
 | **YOLO11n-seg** | Segment | [yolo11_seg_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo11_seg_viz.html) | [yolo11n_segment_head_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo11n_segment_head_viz.html) | `Segment` · DWConv `cv3` + `Proto` 32 マスク |
 | **YOLO11n-pose** | Pose | [yolo11_pose_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo11_pose_viz.html) | [yolo11n_pose_head_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo11n_pose_head_viz.html) | `Pose` · DWConv `cv3` + COCO 17 関節骨格 |
+| **YOLO12n** | Detect | [yolo12_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo12_viz.html) | [yolo12n_detect_head_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo12n_detect_head_viz.html) | 22 層 · **Area Attention (`A2C2f` / `AAttn`)** · SPPF なし · DWConv `cv3` |
 | **YOLO26n** | Detect | [yolo26_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo26_viz.html) | [yolo26n_detect_head_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo26n_detect_head_viz.html) | 24 層 · **DFL なし (`reg_max=1`) 直接 4 辺回帰** · `C3k2+PSA` |
 | **YOLO26n-seg** | Segment | [yolo26_seg_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo26_seg_viz.html) | [yolo26n_segment_head_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo26n_segment_head_viz.html) | `Segment26` · **`Proto26` 3 スケール融合** + DFL なし |
 | **YOLO26n-pose** | Pose | [yolo26_pose_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo26_pose_viz.html) | [yolo26n_pose_head_viz.html](https://nnn112358.github.io/yolo-architecture-viz/yolo26n_pose_head_viz.html) | `Pose26` · 85ch 共有 `cv4` → `cv4_kpts` + 直接オフセット |
@@ -67,14 +68,14 @@ uv venv
 uv pip install ultralytics
 
 # 1. モデル全体の特徴マップ・HiResCAM・PyTorch / ONNX 演算トレースを抽出
-#    --model: yolo11 / yolo11_seg / yolo11_pose / yolov8 / yolov8_seg / yolov8_pose /
+#    --model: yolo11 / yolo11_seg / yolo11_pose / yolo12 / yolov8 / yolov8_seg / yolov8_pose /
 #             yolov9 / yolov10 / yolo26 / yolo26_seg / yolo26_pose
 uv run python scripts/extract.py --model yolo11
 uv run python scripts/trace_ops.py --model yolo11
 uv run python scripts/trace_onnx.py --model yolo11   # 全モデル一括は --all
 
 # 2. Head 専用データ（PyTorch 関数レベル含む）を抽出
-uv run python scripts/extract_detect.py --model yolo11          # yolov8 / yolov9 / yolov10 / yolo11 / yolo26
+uv run python scripts/extract_detect.py --model yolo11          # yolov8 / yolov9 / yolov10 / yolo11 / yolo12 / yolo26
 uv run python scripts/extract_segment_head.py --model yolo11_seg  # yolov8_seg / yolo11_seg / yolo26_seg
 uv run python scripts/extract_pose_head.py --model yolo11_pose    # yolov8_pose / yolo11_pose / yolo26_pose
 
@@ -98,7 +99,7 @@ uv run python scripts/export_onnx.py
 ├── docs/                             # GitHub Pages 公開ディレクトリ（source: /docs）
 │   ├── index.html                    # yolo11_viz.html へリダイレクト
 │   ├── yolo11n_viz.onnx              # YOLO11n ブラウザ推論用 ONNX（全中間層・注意行列付き）
-│   └── *_viz.html                    # 完成 HTML（全体モデル 11 ページ + Head 専用 11 ページ）
+│   └── *_viz.html                    # 完成 HTML（全体モデル 12 ページ + Head 専用 12 ページ）
 ├── src/                              # フロントエンドソース（scripts/build.py が単一 HTML に結合）
 │   ├── shared/                       # 共通スタイル・描画・80ch/17関節選択 UI（base.css / common.js）
 │   ├── main/                         # モデル全体ページ（index.html / style.css / app.js / infer.js）
@@ -117,6 +118,7 @@ uv run python scripts/export_onnx.py
 │   ├── yolov8/ / yolov8_seg/ / yolov8_pose/
 │   ├── yolov9/ / yolov10/
 │   ├── yolo11/ / yolo11_seg/ / yolo11_pose/
+│   ├── yolo12/
 │   └── yolo26/ / yolo26_seg/ / yolo26_pose/
 └── weights/                          # 学習済み .pt 重みキャッシュ（.gitignore 対象）
 ```

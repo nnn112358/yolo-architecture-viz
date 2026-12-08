@@ -673,11 +673,11 @@ const FAM = {
   Conv: "conv", SCDown: "conv", AConv: "conv",
   C3k2: "ff", C2f: "ff", C2fCIB: "ff", ELAN1: "ff", RepNCSPELAN4: "ff",
   SPPF: "router", SPPELAN: "router",
-  C2PSA: "attention", PSA: "attention",
+  C2PSA: "attention", PSA: "attention", A2C2f: "attention",
   Upsample: "structure", Concat: "structure",
   Detect: "output", v10Detect: "output", Segment: "output", Segment26: "output", Pose: "output", Pose26: "output",
 };
-const famOf = i => i < 0 ? "structure" : (FAM[typ(i)] || "structure");
+const famOf = i => i < 0 ? "structure" : (typ(i) === "A2C2f" && spec(i).includes("a2=False") ? "ff" : (FAM[typ(i)] || "structure"));
 const COL = i => META.colOf[i];
 const ROW = META.rowOf;
 const NROWS = Math.max(...ROW) + 1;
@@ -695,6 +695,7 @@ const MODEL_LINKS = [
   { id: "yolo11", label: "11", file: "yolo11_viz.html", title: "YOLO11n" },
   { id: "yolo11_seg", label: "11-seg", file: "yolo11_seg_viz.html", title: "YOLO11n-seg" },
   { id: "yolo11_pose", label: "11-pose", file: "yolo11_pose_viz.html", title: "YOLO11n-pose" },
+  { id: "yolo12", label: "12", file: "yolo12_viz.html", title: "YOLO12n" },
   { id: "yolo26", label: "26", file: "yolo26_viz.html", title: "YOLO26n" },
   { id: "yolo26_seg", label: "26-seg", file: "yolo26_seg_viz.html", title: "YOLO26n-seg" },
   { id: "yolo26_pose", label: "26-pose", file: "yolo26_pose_viz.html", title: "YOLO26n-pose" },
@@ -708,6 +709,7 @@ const HEAD_PAGES = {
   yolo11: ["yolo11n_detect_head_viz.html", "Detect Head 詳細 →"],
   yolo11_seg: ["yolo11n_segment_head_viz.html", "Segment Head 詳細 →"],
   yolo11_pose: ["yolo11n_pose_head_viz.html", "Pose Head 詳細 →"],
+  yolo12: ["yolo12n_detect_head_viz.html", "Detect Head 詳細 →"],
   yolo26: ["yolo26n_detect_head_viz.html", "Detect Head 詳細 →"],
   yolo26_seg: ["yolo26n_segment_head_viz.html", "Segment26 Head 詳細 →"],
   yolo26_pose: ["yolo26n_pose_head_viz.html", "Pose26 Head 詳細 →"],
@@ -717,7 +719,9 @@ for (let i = 0; i < HEAD; i++) {
   if (typ(i) === "SPPF") NOTES[i] = "<code>max_pool2d</code> が 6 回あるのは、ultralytics が CPU では 5×5 の最大値プーリングを 1×5 と 5×1 の 2 回に分けて計算するため（結果は 5×5 と同じ）。GPU では 3 回。";
 }
 if (ATTN_LAYER !== null) {
-  NOTES[ATTN_LAYER] = "注意の部分は <code>nn.MultiheadAttention</code> を使わず、<code>view</code>・<code>split</code>・<code>transpose</code>・<code>@</code>・<code>softmax</code> を直接呼んでいる。";
+  NOTES[ATTN_LAYER] = typ(ATTN_LAYER) === "A2C2f"
+    ? "YOLO12 の Area Attention（<code>AAttn</code>）は、<code>nn.MultiheadAttention</code> を使わず <code>flatten</code>・<code>permute</code>・<code>split</code>・<code>@</code>・<code>softmax</code> と 7×7 depthwise 位置符号化（<code>pe</code>）で直接計算している。"
+    : "注意の部分は <code>nn.MultiheadAttention</code> を使わず、<code>view</code>・<code>split</code>・<code>transpose</code>・<code>@</code>・<code>softmax</code> を直接呼んでいる。";
 }
 NOTES[HEAD] = TASK === "seg"
   ? "<code>Segment</code> は通常の Detect（箱 + 80 クラス）に加え、P3 特徴から <code>Proto</code>（ConvTranspose2d 含む）で 32 枚のベースマスク <code>(1,32,160,160)</code> を生成し、各アンカーで 32 個の係数（<code>cv4</code>）を予測する。検出ごとに <code>sigmoid(Σ c_k · P_k)</code> を計算して箱で切り抜くとインスタンスマスクになる。"
@@ -739,6 +743,9 @@ function descOf(i) {
   if (t === "C2f") return `1×1 Conv で広げてチャンネルを 2 つに分け（<code>chunk</code>）、片方を Bottleneck に順に通しながら途中の出力をすべて <code>cat</code> し、1×1 Conv で ${C} チャンネルにまとめる（YOLOv8/v10 の基本ブロック）。`;
   if (t === "C2fCIB") return `C2f の Bottleneck を CIB（Compact Inverted Block: depthwise Conv 中心の軽量ブロック）に置き換えた層（YOLOv10 の高チャンネル段で使用）。`;
   if (t === "C3k2") return `1×1 Conv で広げてチャンネルを 2 つに分け（<code>chunk</code>）、片方だけを ${NAME[i].includes("PSA") ? "C3k / PSABlock（畳み込み + 自己注意）" : spec(i).includes("c3k=True") ? "C3k（Bottleneck 2 段の小さな CSP）" : "Bottleneck（3×3 Conv 2 回 + 足し算の近道）"}に通す。分けた 2 つと処理した結果を <code>cat</code> して、1×1 Conv で ${C} チャンネルにまとめる。`;
+  if (t === "A2C2f") return spec(i).includes("a2=True")
+    ? `YOLO12 の Area-Attention ブロック（<code>A2C2f</code>）。1×1 Conv で絞った特徴を、領域分割自己注意（<code>AAttn</code>${spec(i).includes("area=4") ? ", 4 領域分割" : ", 全域 20×20 = 400 マス"}）+ MLP の <code>ABlock</code> に繰り返し通し、途中の出力をすべて <code>cat</code> して 1×1 Conv で ${C} チャンネルにまとめる。`
+    : `YOLO12 の <code>A2C2f</code>（<code>a2=False</code>）。Neck 段では Area Attention を使わず <code>C3k</code> ブロックで特徴を統合し、1×1 Conv で ${C} チャンネルにまとめる。`;
   if (t === "ELAN1") return `YOLOv9 の ELAN ブロック。1×1 Conv でチャンネルを 2 つに分け、片方を 3×3 Conv で段階的に処理した途中の特徴をすべて <code>cat</code> して ${C} チャンネルに統合する。`;
   if (t === "RepNCSPELAN4") return `YOLOv9 の主力ブロック（CSP + ELAN + RepNConv）。1×1 Conv で 2 分割した特徴を RepNCSP（再パラメータ化可能な残差ブロック）と 3×3 Conv に順に通し、全段階を <code>cat</code> して ${C} チャンネルにまとめる。`;
   if (t === "SPPF") return `1×1 Conv で半分に絞ってから、5×5 の最大値プーリングを 3 回重ねる。プーリング前と 3 回分の 4 つを <code>cat</code> すると、5・9・13 マス四方を見たのと同じ範囲の情報が 1 つにまとまる。`;
@@ -759,7 +766,7 @@ function descOf(i) {
 }
 
 /* ---------- ユニット表示名 ---------- */
-const UFAM = { conv: "conv", conv_transpose2d: "conv", convtranspose: "conv", chunk: "structure", split: "structure", cat: "structure", concat: "structure", view: "structure", reshape: "structure", transpose: "structure", unsqueeze: "structure",
+const UFAM = { conv: "conv", conv_transpose2d: "conv", convtranspose: "conv", chunk: "structure", split: "structure", cat: "structure", concat: "structure", view: "structure", reshape: "structure", transpose: "structure", permute: "structure", flatten: "structure", contiguous: "structure", unsqueeze: "structure",
   clone: "structure", getitem: "structure", slice: "structure", interpolate: "structure", resize: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", max_pool2d: "router", maxpool: "router", avg_pool2d: "router", averagepool: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
 let gran = "onnx"; // "onnx" (ONNX 原始演算粒度) | "pytorch" (元の PyTorch ユニット粒度)
 const unitsOf = i => (gran === "onnx" && ONNX_OPS[i] ? ONNX_OPS[i].units : OPS[i].units);
@@ -1054,7 +1061,7 @@ function subSVG(i) {
 const PAD1 = 40, PAD2 = 46;
 function hl(t) {
   const h = t.indexOf("#"), code = h < 0 ? t : t.slice(0, h), cm = h < 0 ? "" : t.slice(h);
-  const c = esc(code).replace(/(\b(?:def|class|return|import|as|self)\b)|(\b(?:F|torch|nn|onnx)\.\w+|\.(?:chunk|split|view|reshape|transpose|softmax|unsqueeze|sigmoid)(?=\())|(\b(?:x\d*(?:_\d+)?|o\d+(?:_\d+)?)\b)/g,
+  const c = esc(code).replace(/(\b(?:def|class|return|import|as|self)\b)|(\b(?:F|torch|nn|onnx)\.\w+|\.(?:chunk|split|view|reshape|transpose|permute|flatten|contiguous|softmax|unsqueeze|sigmoid)(?=\())|(\b(?:x\d*(?:_\d+)?|o\d+(?:_\d+)?)\b)/g,
     (m, k, f, x) => k ? `<span class="k">${k}</span>` : f ? `<span class="f">${f}</span>` : `<span class="v">${x}</span>`);
   return c + (cm ? `<span class="c">${esc(cm)}</span>` : "");
 }

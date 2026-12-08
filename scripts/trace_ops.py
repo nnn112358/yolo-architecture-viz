@@ -226,6 +226,10 @@ def spec(i, m):
     if t == "C3k2":
         c3k = isinstance(m.m[0], blk.C3k); c2 = m.cv2.conv.out_channels
         return f"C3k2({m.cv1.conv.in_channels}→{c2}, n={len(m.m)}, c3k={c3k}, e={m.c / c2:g})"
+    if t == "A2C2f":
+        has_a2 = isinstance(m.m[0], torch.nn.Sequential)
+        area = m.m[0][0].attn.area if has_a2 and hasattr(m.m[0][0], "attn") else None
+        return f"A2C2f({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, n={len(m.m)}, a2={has_a2}" + (f", area={area}" if area else "") + ")"
     if t == "ELAN1": return f"ELAN1({m.cv1.conv.in_channels}→{m.cv4.conv.out_channels})"
     if t == "RepNCSPELAN4": return f"RepNCSPELAN4({m.cv1.conv.in_channels}→{m.cv4.conv.out_channels})"
     if t == "SPPF": return f"SPPF({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, k={m.m.kernel_size})"

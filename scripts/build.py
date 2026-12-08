@@ -229,6 +229,7 @@ if __name__ == "__main__":
         ("yolo11", "yolo11n_detect_head_viz.html", "YOLO11n Detect Head — 各中間層の可視化", DATA / "yolo11" / "detect_data.json"),
         ("yolo11_seg", "yolo11n_segment_head_viz.html", "YOLO11n-seg Segment Head — 各中間層の可視化", DATA / "yolo11_seg" / "segment_head_data.json"),
         ("yolo11_pose", "yolo11n_pose_head_viz.html", "YOLO11n-pose Pose Head — 各中間層の可視化", DATA / "yolo11_pose" / "pose_head_data.json"),
+        ("yolo12", "yolo12n_detect_head_viz.html", "YOLO12n Detect Head — 各中間層の可視化", DATA / "yolo12" / "detect_data.json"),
         ("yolo26", "yolo26n_detect_head_viz.html", "YOLO26n Detect Head — 各中間層の可視化", DATA / "yolo26" / "detect_data.json"),
         ("yolo26_seg", "yolo26n_segment_head_viz.html", "YOLO26n-seg Segment26 Head — 各中間層の可視化", DATA / "yolo26_seg" / "segment_head_data.json"),
         ("yolo26_pose", "yolo26n_pose_head_viz.html", "YOLO26n-pose Pose26 Head — 各中間層の可視化", DATA / "yolo26_pose" / "pose_head_data.json"),
