@@ -28,7 +28,7 @@ OUT_VALS = pathlib.Path(args.out_vals) if args.out_vals else (ddir / "units.json
 OUT.parent.mkdir(parents=True, exist_ok=True)
 OUT_VALS.parent.mkdir(parents=True, exist_ok=True)
 ROOT = os.path.dirname(ultralytics.__file__)
-model, _, _, X, _ = load_model_and_sample(cfg["weights"])
+model, _, _, X, _ = load_model_and_sample(cfg["weights"], imgsz=cfg.get("imgsz", 640), loader=cfg.get("loader"))
 HEAD_IDX = len(model.model) - 1
 
 stack = []
@@ -110,7 +110,7 @@ class Rec(TorchFunctionMode):
                         args=[enc(a) for a in args], kw={k: enc(v) for k, v in kwargs.items()},
                         ins=[s for s in (shp(a) for a in args) if s is not None], out=o,
                         repr=repr(mod) if leaf else None,
-                        params=sum(p.numel() for p in mod.parameters(recurse=False)) if leaf and n in ("torch.conv2d", "torch.conv_transpose2d", "F.batch_norm") else 0,
+                        params=sum(p.numel() for p in mod.parameters(recurse=False)) if leaf and n in ("torch.conv2d", "torch.conv_transpose2d", "F.batch_norm", "F.linear", "torch.linear", "F.layer_norm") else 0,
                         code=dict(file=fr[0][0], line=fr[0][1], text=fr[0][2]) if fr else None,
                         site=dict(file=fr[1][0], line=fr[1][1], text=fr[1][2]) if len(fr) > 1 else None))
         return out
@@ -230,6 +230,17 @@ def spec(i, m):
         has_a2 = isinstance(m.m[0], torch.nn.Sequential)
         area = m.m[0][0].attn.area if has_a2 and hasattr(m.m[0][0], "attn") else None
         return f"A2C2f({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, n={len(m.m)}, a2={has_a2}" + (f", area={area}" if area else "") + ")"
+    if t == "DWConv": c = m.conv; return f"DWConv({c.in_channels}→{c.out_channels}, k={c.kernel_size[0]}, s={c.stride[0]})"
+    if t == "HGStem": return f"HGStem(3→{m.stem4.conv.out_channels}, s=4)"
+    if t == "HGBlock":
+        c0 = m.m[0].conv1.conv if hasattr(m.m[0], "conv1") else m.m[0].conv
+        return f"HGBlock({c0.in_channels}→{m.ec.conv.out_channels}, n={len(m.m)})"
+    if t == "AIFI": return f"AIFI(d={m.ma.embed_dim}, heads={m.ma.num_heads}, cm={m.fc1.out_features})"
+    if t == "RepC3": return f"RepC3({m.cv1.conv.in_channels}→{m.cv1.conv.out_channels}, n={len(m.m)})"
+    if t == "Classify": return f"Classify({m.conv.conv.in_channels}→{m.conv.conv.out_channels}→{m.linear.out_features})"
+    if t == "Depth": return f"Depth(ch=({', '.join(str(p.conv.in_channels) for p in m.proj)})→1)"
+    if t == "SemanticSegment": return f"SemanticSegment(nc={m.classifier[1].out_channels}, ch=({m.classifier[0].conv.in_channels}, {m.aux_head[0].conv.in_channels}))"
+    if t == "RTDETRDecoder": return f"RTDETRDecoder(nc={m.nc}, queries={m.num_queries}, layers={m.num_decoder_layers})"
     if t == "ELAN1": return f"ELAN1({m.cv1.conv.in_channels}→{m.cv4.conv.out_channels})"
     if t == "RepNCSPELAN4": return f"RepNCSPELAN4({m.cv1.conv.in_channels}→{m.cv4.conv.out_channels})"
     if t == "SPPF": return f"SPPF({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, k={m.m.kernel_size})"
@@ -254,9 +265,11 @@ def png(a, w, h):
     return "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", (a * 255).astype(np.uint8))[1].tobytes()).decode()
 
 def r4(v): return float(f"{v:.4g}")
-SPATIAL = {320, 160, 80, 40, 20}
+SPATIAL = {320, 160, 112, 80, 56, 40, 28, 20, 14, 7}
 def visual(t):
     a = t.detach().float().numpy()
+    if a.size == 0:
+        return dict(kind="mat", min=0.0, max=0.0, mean=0.0, std=0.0, hist=[0]*24, range=[0.0, 0.0], rows=1, cols=1, img=png(np.zeros((1, 1), np.float32), 10, 10))
     st = dict(min=r4(a.min()), max=r4(a.max()), mean=r4(a.mean()), std=r4(a.std()))
     h, e = np.histogram(a, 24); st["hist"] = h.tolist(); st["range"] = [r4(e[0]), r4(e[-1])]
     if a.ndim == 4 and a.shape[0] == 1 and a.shape[2] == a.shape[3] and a.shape[2] in SPATIAL:
@@ -271,9 +284,11 @@ def visual(t):
 vals = {}
 for L, units in sorted(layers.items()):
     vals[str(L)] = []
+    compact = len(units) > 120  # RT-DETR Decoder のような巨大層は HTML 容量を抑える
     for u in units:
         ts = u.pop("_t")
-        if u["u"] == len(units) - 1 and L < HEAD_IDX: vals[str(L)].append(None); continue  # 層の出力は data.json の側にある
+        if (u["u"] == len(units) - 1 and L < HEAD_IDX) or (compact and u["u"] < len(units) - 1 and u["kind"] not in ("conv", "linear", "softmax", "sigmoid")):
+            vals[str(L)].append(None); continue
         vals[str(L)].append([visual(t) for t in ts[:3]])
 json.dump(vals, open(OUT_VALS, "w"), separators=(",", ":"))
 print(OUT_VALS, os.path.getsize(OUT_VALS) // 1024, "KB")

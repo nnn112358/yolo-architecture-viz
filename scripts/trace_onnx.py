@@ -16,7 +16,7 @@ import tempfile
 import numpy as np
 import onnx
 from onnx import AttributeProto, TensorProto, numpy_helper, shape_inference
-from ultralytics import YOLO
+from ultralytics import RTDETR, YOLO
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from common import MODELS, REPO_ROOT, resolve_weights
@@ -177,10 +177,13 @@ def _format_rhs_and_cmt(op_type, arg_exprs, attrs, inp_infos, out_shape):
             extra.append(f"s={st[0] if len(set(st)) == 1 else st}")
         if ks:
             cmt = f"{ks[0]}×{ks[1]}" + (f" s{st[0]}" if st and any(v != 1 for v in st) else "")
-    elif op_type in ("Concat", "Split", "Softmax"):
+    elif op_type in ("Concat", "Split", "Softmax", "Flatten", "ArgMax", "TopK", "Gather", "ReduceMax", "ReduceSum"):
         if "axis" in attrs:
             extra.append(f"axis={attrs['axis']}")
             cmt = f"axis={attrs['axis']}"
+        elif "axes" in attrs:
+            extra.append(f"axes={attrs['axes']}")
+            cmt = f"axes={attrs['axes']}"
     elif op_type == "Transpose":
         if "perm" in attrs:
             extra.append(f"perm={attrs['perm']}")
@@ -190,6 +193,24 @@ def _format_rhs_and_cmt(op_type, arg_exprs, attrs, inp_infos, out_shape):
         if mode:
             extra.append(f"mode='{mode}'")
             cmt = str(mode)
+    elif op_type == "Gemm":
+        w_shape = inp_infos[1]["shape"] if len(inp_infos) > 1 else None
+        if w_shape and len(w_shape) == 2:
+            tb = attrs.get("transB", 0)
+            cin, cout = (w_shape[1], w_shape[0]) if tb else (w_shape[0], w_shape[1])
+            cmt = f"{cin}→{cout}"
+    elif op_type == "GridSample":
+        mode = attrs.get("mode", "linear")
+        extra.append(f"mode='{mode}'")
+        cmt = str(mode)
+    elif op_type == "LayerNormalization":
+        if "axis" in attrs:
+            cmt = f"axis={attrs['axis']}"
+    elif op_type == "Cast":
+        if "to" in attrs:
+            dt = _dtype_name(attrs["to"])
+            extra.append(f"to={dt}")
+            cmt = dt
 
     rhs = f"onnx.{op_type}({', '.join(arg_exprs + extra)})"
     return rhs, cmt
@@ -217,6 +238,7 @@ _ONNX_TO_PT_KINDS = {
     "Conv": {"conv"},
     "ConvTranspose": {"conv_transpose2d"},
     "Sigmoid": {"sigmoid", "conv"},
+    "Relu": {"relu", "conv"},
     "Mul": {"mul", "conv", "silu"},
     "Add": {"add"},
     "Sub": {"sub"},
@@ -224,13 +246,23 @@ _ONNX_TO_PT_KINDS = {
     "Concat": {"cat"},
     "Split": {"split", "chunk"},
     "Slice": {"getitem", "split", "chunk", "slice"},
-    "Reshape": {"view", "reshape", "unsqueeze"},
-    "Transpose": {"transpose"},
-    "MatMul": {"matmul"},
+    "Reshape": {"view", "reshape", "unsqueeze", "flatten"},
+    "Flatten": {"flatten", "view", "reshape"},
+    "Transpose": {"transpose", "permute"},
+    "MatMul": {"matmul", "linear"},
+    "Gemm": {"linear", "matmul"},
     "Softmax": {"softmax"},
     "MaxPool": {"max_pool2d"},
     "AveragePool": {"avg_pool2d"},
+    "GlobalAveragePool": {"adaptive_avg_pool2d", "mean"},
     "Resize": {"interpolate"},
+    "LayerNormalization": {"layer_norm"},
+    "GridSample": {"grid_sampler", "grid_sample"},
+    "TopK": {"topk"},
+    "Clip": {"clamp", "clip"},
+    "Exp": {"exp"},
+    "Log": {"log"},
+    "ArgMax": {"argmax"},
 }
 
 
@@ -476,7 +508,8 @@ def run_model(model_id, onnx_override=None):
         with tempfile.TemporaryDirectory() as td:
             pt = pathlib.Path(td) / cfg["weights"]
             shutil.copy(resolve_weights(cfg["weights"]), pt)
-            exported = YOLO(str(pt)).export(format="onnx", simplify=True, verbose=False)
+            cls = RTDETR if cfg.get("loader") == "rtdetr" else YOLO
+            exported = cls(str(pt)).export(format="onnx", imgsz=cfg.get("imgsz", 640), simplify=True, verbose=False)
             res, total = extract_onnx_ops(pathlib.Path(exported), pt_ops_path)
 
     with open(out_path, "w", encoding="utf-8") as f:

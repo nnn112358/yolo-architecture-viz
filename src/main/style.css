@@ -102,3 +102,14 @@
 .onnx-kv b { color: var(--muted); font-weight: 600; margin-right: 4px; }
 .onnx-init-tag { display: inline-block; font: 700 9.5px/1 var(--sans); padding: 2px 5px; border-radius: 3px; background: var(--attention-soft); color: var(--attention); margin-left: 4px; vertical-align: middle; }
 .onnx-stats { font: 10.5px/1.4 var(--mono); color: var(--muted); margin-top: 2px; }
+
+/* Classify / Semantic / RT-DETR 追加パネル */
+.prob-list { display: flex; flex-direction: column; gap: 4px; max-width: 560px; }
+.prob-row { display: flex; align-items: center; gap: 7px; padding: 3px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--pane-head); font: 11px var(--mono); cursor: pointer; }
+.prob-row:hover { border-color: var(--rule); background: var(--hot); }
+.prob-row.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--pane-head)); font-weight: 600; }
+.prob-row .pn { min-width: 11em; font-family: var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prob-row .pb { flex: 1; height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; min-width: 60px; }
+.prob-row .pb i { display: block; height: 100%; border-radius: 4px; background: var(--ff); }
+.prob-row .pv { min-width: 4.5em; text-align: right; color: var(--fg); }
+.sem-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; border: 1px solid rgba(0,0,0,.2); }

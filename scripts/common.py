@@ -2,7 +2,7 @@
 import base64, os, pathlib
 import cv2, numpy as np, torch
 import ultralytics
-from ultralytics import YOLO
+from ultralytics import RTDETR, YOLO
 from ultralytics.data.augment import LetterBox
 try:
     from ultralytics.utils.nms import non_max_suppression
@@ -38,6 +38,33 @@ _COLS22 = ["BACKBONE (L0–L8)", "NECK · FPN 上向き (L9–L14)", "NECK · PA
 _ROLES22 = {
     "4": "P3 として L13 でも使う", "6": "P4 として L10 でも使う", "8": "P5 として L19 でも使う", "11": "N4 として L16 でも使う",
     "14": "小さい物体用（80×80）として Detect へ", "17": "中くらいの物体用（40×40）として Detect へ", "20": "大きい物体用（20×20）として Detect へ",
+}
+
+_COL10_CLS = [0]*9 + [1]
+_ROW10_CLS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 4]
+_COLS10_CLS = ["BACKBONE (L0–L8)", "HEAD (L9)"]
+_ROLES10_CLS = {"8": "最終特徴 (1,256,7,7) を Classify Head へ"}
+
+_COL18_SEM = [0]*11 + [1]*6 + [2]
+_ROW18_SEM = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 7, 6, 5, 4, 3, 2, 4]
+_COLS18_SEM = ["BACKBONE (L0–L10)", "NECK · FPN 上向き (L11–L16)", "HEAD (L17)"]
+_ROLES18_SEM = {
+    "4": "P3 として L15 でも使う", "6": "P4 として L12 でも使う",
+    "13": "補助出力（40×40）として SemanticSegment へ", "16": "主出力（80×80）として SemanticSegment へ",
+}
+
+_COL29_RTDETR = [0]*10 + [1]*12 + [2]*6 + [3]
+_ROW29_RTDETR = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9,              # L0-L9: HGNetv2 Backbone
+    11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,      # L10-L21: AIFI + FPN 上向き
+    1, 4, 5, 7, 9, 10,                          # L22-L27: PAN 下向き
+    5,                                          # L28: RTDETRDecoder
+]
+_COLS29_RTDETR = ["BACKBONE · HGNetv2 (L0–L9)", "ENCODER · AIFI + FPN (L10–L21)", "NECK · PAN 下向き (L22–L27)", "DECODER (L28)"]
+_ROLES29_RTDETR = {
+    "3": "P3 (80×80) として L19 でも使う", "7": "P4 (40×40) として L14 でも使う",
+    "12": "FPN P5 として L26 でも使う", "17": "FPN P4 として L23 でも使う",
+    "21": "P3/8 (80×80) 特徴として RTDETRDecoder へ", "24": "P4/16 (40×40) 特徴として RTDETRDecoder へ", "27": "P5/32 (20×20) 特徴として RTDETRDecoder へ",
 }
 
 MODELS = {
@@ -97,6 +124,39 @@ MODELS = {
                "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
                "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Pose26 Head"],
     ),
+    "yolo26_depth": dict(
+        id="yolo26_depth", title="YOLO26n-depth", task="depth", weights="yolo26n-depth.pt", out_html="yolo26_depth_viz.html", data_dir="data/yolo26_depth",
+        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles={
+            "4": "P3 として L15 でも使う", "6": "P4 として L12 でも使う", "10": "P5 として L21 でも使う", "13": "N4 として L18 でも使う",
+            "16": "80×80 特徴として Depth Head へ", "19": "40×40 特徴として Depth Head へ", "22": "20×20 特徴として Depth Head へ",
+        },
+        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
+               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
+               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
+               "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Depth Head"],
+    ),
+    "yolo26_sem": dict(
+        id="yolo26_sem", title="YOLO26n-sem", task="sem", weights="yolo26n-sem.pt", out_html="yolo26_sem_viz.html", data_dir="data/yolo26_sem",
+        can_infer=False, attn_layer=10, col_of=_COL18_SEM, row_of=_ROW18_SEM, cols=_COLS18_SEM, roles=_ROLES18_SEM,
+        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
+               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
+               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "SemanticSegment"],
+    ),
+    "yolov8_cls": dict(
+        id="yolov8_cls", title="YOLOv8n-cls", task="classify", imgsz=224, weights="yolov8n-cls.pt", out_html="yolov8_cls_viz.html", data_dir="data/yolov8_cls",
+        can_infer=False, attn_layer=None, col_of=_COL10_CLS, row_of=_ROW10_CLS, cols=_COLS10_CLS, roles=_ROLES10_CLS,
+        names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "Conv · P4/16", "C2f · P4",
+               "Conv · P5/32", "C2f · P5", "Classify"],
+    ),
+    "rtdetr_l": dict(
+        id="rtdetr_l", title="RT-DETR-L", task="rtdetr", loader="rtdetr", weights="rtdetr-l.pt", out_html="rtdetr_l_viz.html", data_dir="data/rtdetr_l",
+        can_infer=False, attn_layer=11, col_of=_COL29_RTDETR, row_of=_ROW29_RTDETR, cols=_COLS29_RTDETR, roles=_ROLES29_RTDETR,
+        names=["HGStem · P2/4", "HGBlock", "DWConv · P3/8", "HGBlock · P3", "DWConv · P4/16", "HGBlock", "HGBlock", "HGBlock · P4",
+               "DWConv · P5/32", "HGBlock · P5", "Conv 1×1", "AIFI · Self-Attn", "Conv 1×1 · FPN P5", "Upsample ×2",
+               "Conv 1×1 (P4)", "Concat (+P4)", "RepC3", "Conv 1×1 · FPN P4", "Upsample ×2", "Conv 1×1 (P3)",
+               "Concat (+P3)", "RepC3 · 出力 P3", "Conv s2", "Concat (+FPN P4)", "RepC3 · 出力 P4", "Conv s2",
+               "Concat (+FPN P5)", "RepC3 · 出力 P5", "RTDETRDecoder"],
+    ),
     "yolov8": dict(
         id="yolov8", title="YOLOv8n", task="detect", weights="yolov8n.pt", out_html="yolov8_viz.html", data_dir="data/yolov8",
         can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
@@ -152,16 +212,20 @@ def resolve_weights(weights="yolo11n.pt"):
     return str(wp)
 
 
-def load_model_and_sample(weights="yolo11n.pt", image_path=None):
-    """YOLO モデルと letterbox 済みサンプル画像テンソルを返す。"""
-    model = YOLO(resolve_weights(weights)).model.float().eval()
+def load_model_and_sample(weights="yolo11n.pt", image_path=None, imgsz=640, loader=None):
+    """YOLO / RT-DETR モデルと letterbox 済みサンプル画像テンソルを返す。"""
+    cls = RTDETR if (loader == "rtdetr" or "rtdetr" in str(weights).lower()) else YOLO
+    wrapper = cls(resolve_weights(weights))
+    model = wrapper.model.float().eval()
+    if getattr(wrapper, "names", None):
+        model.names = wrapper.names
     p = pathlib.Path(image_path) if image_path else DEFAULT_IMAGE
     if not p.exists():
         p = pathlib.Path(os.path.dirname(ultralytics.__file__)) / "assets" / "bus.jpg"
     img0 = cv2.imread(str(p))
     if img0 is None:
         raise FileNotFoundError(f"画像を読み込めませんでした: {p}")
-    img = LetterBox((640, 640), auto=False)(image=img0)  # 640x640 BGR
+    img = LetterBox((imgsz, imgsz), auto=False)(image=img0)  # imgsz x imgsz BGR
     x = torch.from_numpy(img[:, :, ::-1].copy()).permute(2, 0, 1)[None].float() / 255
     return model, img0, img, x, p.name
 
@@ -198,10 +262,15 @@ def png_cam(a, maxside, hi=None):
 
 
 def run_layers(model, x, retain_grad=False):
-    """Detect 手前（L0〜L22）までの順伝播を実行し、各層の出力リストを返す。"""
+    """Head 手前（L0〜LN-2）までの順伝播を実行し、各層の出力リストを返す。"""
     ys, t = [], x
     for m in model.model[:-1]:
-        inp = t if m.f == -1 else ([t if j == -1 else ys[j] for j in m.f] if isinstance(m.f, list) else ys[m.f])
+        if m.f == -1:
+            inp = t
+        elif isinstance(m.f, list):
+            inp = [t if j == -1 else (ys[len(ys) + j] if j < 0 else ys[j]) for j in m.f]
+        else:
+            inp = ys[len(ys) + m.f] if m.f < 0 else ys[m.f]
         t = m(inp)
         if retain_grad:
             t.retain_grad()

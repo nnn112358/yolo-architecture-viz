@@ -266,6 +266,17 @@ svg.dg { font-family: var(--sans); user-select: none; -webkit-user-select: none;
 .onnx-kv b { color: var(--muted); font-weight: 600; margin-right: 4px; }
 .onnx-init-tag { display: inline-block; font: 700 9.5px/1 var(--sans); padding: 2px 5px; border-radius: 3px; background: var(--attention-soft); color: var(--attention); margin-left: 4px; vertical-align: middle; }
 .onnx-stats { font: 10.5px/1.4 var(--mono); color: var(--muted); margin-top: 2px; }
+
+/* Classify / Semantic / RT-DETR 追加パネル */
+.prob-list { display: flex; flex-direction: column; gap: 4px; max-width: 560px; }
+.prob-row { display: flex; align-items: center; gap: 7px; padding: 3px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--pane-head); font: 11px var(--mono); cursor: pointer; }
+.prob-row:hover { border-color: var(--rule); background: var(--hot); }
+.prob-row.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--pane-head)); font-weight: 600; }
+.prob-row .pn { min-width: 11em; font-family: var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prob-row .pb { flex: 1; height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; min-width: 60px; }
+.prob-row .pb i { display: block; height: 100%; border-radius: 4px; background: var(--ff); }
+.prob-row .pv { min-width: 4.5em; text-align: right; color: var(--fg); }
+.sem-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; border: 1px solid rgba(0,0,0,.2); }
 </style>
 </head><body>
 <div class="bh" id="app">
@@ -660,22 +671,24 @@ const N = META.n;
 const HEAD = META.headIdx;
 const TASK = META.task || "detect";
 const NC = META.nc || Object.keys(SAMPLE.names).length;
+const IMGSZ = META.imgsz || 640;
 const ONNX_FILE = (META.weights || "model.pt").replace(/\.pt$/, ".onnx");
 const ONNX_TOTAL = Object.values(ONNX_OPS).reduce((s, l) => s + l.units.length, 0);
 const PT_TOTAL = Object.values(OPS).reduce((s, l) => s + l.units.length, 0);
 const spec = i => OPS[i].spec, typ = i => OPS[i].type;
-const inputsOf = i => { const f = OPS[i].f; return (Array.isArray(f) ? f : [f]).map(j => j === -1 ? i - 1 : j); };
+const inputsOf = i => { const f = OPS[i].f; return (Array.isArray(f) ? f : [f]).map(j => j < 0 ? i + j : j); };
 const usersOf = i => [...Array(N).keys()].filter(j => inputsOf(j).includes(i));
 const vname = j => j < 0 ? "x" : "x" + j;
-const outShape = i => i < 0 ? [1, 3, 640, 640] : i < HEAD ? [1, D.layers[i].C, D.layers[i].H, D.layers[i].W] : D.out_shape;
+const outShape = i => i < 0 ? [1, 3, IMGSZ, IMGSZ] : i < HEAD ? [1, D.layers[i].C, D.layers[i].H, D.layers[i].W] : D.out_shape;
 const paramsOf = i => OPS[i].units.reduce((s, u) => s + u.params, 0);
 const FAM = {
-  Conv: "conv", SCDown: "conv", AConv: "conv",
-  C3k2: "ff", C2f: "ff", C2fCIB: "ff", ELAN1: "ff", RepNCSPELAN4: "ff",
+  Conv: "conv", DWConv: "conv", SCDown: "conv", AConv: "conv", HGStem: "conv",
+  C3k2: "ff", C2f: "ff", C2fCIB: "ff", ELAN1: "ff", RepNCSPELAN4: "ff", HGBlock: "ff", RepC3: "ff",
   SPPF: "router", SPPELAN: "router",
-  C2PSA: "attention", PSA: "attention", A2C2f: "attention",
+  C2PSA: "attention", PSA: "attention", A2C2f: "attention", AIFI: "attention",
   Upsample: "structure", Concat: "structure",
   Detect: "output", v10Detect: "output", Segment: "output", Segment26: "output", Pose: "output", Pose26: "output",
+  Classify: "output", Depth: "output", SemanticSegment: "output", RTDETRDecoder: "output",
 };
 const famOf = i => i < 0 ? "structure" : (typ(i) === "A2C2f" && spec(i).includes("a2=False") ? "ff" : (FAM[typ(i)] || "structure"));
 const COL = i => META.colOf[i];
@@ -683,6 +696,7 @@ const ROW = META.rowOf;
 const NROWS = Math.max(...ROW) + 1;
 const NAME = META.names;
 const COLS = META.cols;
+const NCOLS = COLS.length;
 const ROLE = META.roles;
 const ATTN_LAYER = META.attnLayer;
 const REG_MAX = META.regMax;
@@ -690,6 +704,7 @@ const MODEL_LINKS = [
   { id: "yolov8", label: "v8", file: "yolov8_viz.html", title: "YOLOv8n" },
   { id: "yolov8_seg", label: "v8-seg", file: "yolov8_seg_viz.html", title: "YOLOv8n-seg" },
   { id: "yolov8_pose", label: "v8-pose", file: "yolov8_pose_viz.html", title: "YOLOv8n-pose" },
+  { id: "yolov8_cls", label: "v8-cls", file: "yolov8_cls_viz.html", title: "YOLOv8n-cls (ImageNet 1000)" },
   { id: "yolov9", label: "v9", file: "yolov9_viz.html", title: "YOLOv9t" },
   { id: "yolov10", label: "v10", file: "yolov10_viz.html", title: "YOLOv10n" },
   { id: "yolo11", label: "11", file: "yolo11_viz.html", title: "YOLO11n" },
@@ -699,6 +714,9 @@ const MODEL_LINKS = [
   { id: "yolo26", label: "26", file: "yolo26_viz.html", title: "YOLO26n" },
   { id: "yolo26_seg", label: "26-seg", file: "yolo26_seg_viz.html", title: "YOLO26n-seg" },
   { id: "yolo26_pose", label: "26-pose", file: "yolo26_pose_viz.html", title: "YOLO26n-pose" },
+  { id: "yolo26_depth", label: "26-depth", file: "yolo26_depth_viz.html", title: "YOLO26n-depth (単眼深度推定)" },
+  { id: "yolo26_sem", label: "26-sem", file: "yolo26_sem_viz.html", title: "YOLO26n-sem (Semantic Seg)" },
+  { id: "rtdetr_l", label: "RT-DETR", file: "rtdetr_l_viz.html", title: "RT-DETR-L (Transformer)" },
 ];
 const HEAD_PAGES = {
   yolov8: ["yolov8n_detect_head_viz.html", "Detect Head 詳細 →"],
@@ -721,23 +739,42 @@ for (let i = 0; i < HEAD; i++) {
 if (ATTN_LAYER !== null) {
   NOTES[ATTN_LAYER] = typ(ATTN_LAYER) === "A2C2f"
     ? "YOLO12 の Area Attention（<code>AAttn</code>）は、<code>nn.MultiheadAttention</code> を使わず <code>flatten</code>・<code>permute</code>・<code>split</code>・<code>@</code>・<code>softmax</code> と 7×7 depthwise 位置符号化（<code>pe</code>）で直接計算している。"
-    : "注意の部分は <code>nn.MultiheadAttention</code> を使わず、<code>view</code>・<code>split</code>・<code>transpose</code>・<code>@</code>・<code>softmax</code> を直接呼んでいる。";
+    : typ(ATTN_LAYER) === "AIFI"
+      ? "RT-DETR の <code>AIFI</code>（Attention-based Intra-scale Feature Interaction）は、最高解像度ではなく最深 P5（20×20 = 400 トークン）にだけ 2D sin-cos 位置符号化付き 8-head Transformer Encoder を適用して計算量を抑えている。"
+      : "注意の部分は <code>nn.MultiheadAttention</code> を使わず、<code>view</code>・<code>split</code>・<code>transpose</code>・<code>@</code>・<code>softmax</code> を直接呼んでいる。";
 }
 NOTES[HEAD] = TASK === "seg"
   ? "<code>Segment</code> は通常の Detect（箱 + 80 クラス）に加え、P3 特徴から <code>Proto</code>（ConvTranspose2d 含む）で 32 枚のベースマスク <code>(1,32,160,160)</code> を生成し、各アンカーで 32 個の係数（<code>cv4</code>）を予測する。検出ごとに <code>sigmoid(Σ c_k · P_k)</code> を計算して箱で切り抜くとインスタンスマスクになる。"
   : TASK === "pose"
     ? "<code>Pose</code> は person（1 クラス）の箱予測に加え、<code>cv4</code> 枝で COCO 17 関節 × 3（x, y, 可視確信度）= 51ch を各アンカーで予測する。推論時はアンカー座標と stride を使って画像座標へデコードし、確信度には <code>sigmoid</code> を掛ける。"
-    : REG_MAX === 1
-      ? `${META.title} の Detect は DFL（16 段階の分布予測）を廃止し、箱の 4 辺の距離を 4ch で直接予測する（<code>reg_max=1</code>）。推論時の後処理で <code>anchors</code> から xywh に変換し <code>strides</code> 倍する。`
-      : (typ(HEAD) === "v10Detect"
-        ? "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時の後処理。<code>v10Detect</code> は学習時の one2many 枝と NMS-free 用の one2one 枝の両方を内蔵している。"
-        : "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時だけ走る後処理。箱の 16 段階の分布を距離に直し、<code>anchors</code>（マスの中心）から xywh に変換して <code>strides</code> 倍する。");
+    : TASK === "classify"
+      ? "<code>Classify</code> Head は 1×1 Conv で 1280ch に広げた後、<code>AdaptiveAvgPool2d(1)</code>（ONNX では <code>GlobalAveragePool</code>）で空間次元を 1×1 に集約し、全結合層（<code>Linear</code> / <code>Gemm</code>）で ImageNet 1000 クラスの確率を出力する。"
+      : TASK === "depth"
+        ? "<code>Depth</code> Head は 3 スケール（80×80・40×40・20×20）の特徴を 1×1 Conv で 256ch に揃え、アップサンプル＋加算と 3×3 Conv で段階的に融合してから <code>ConvTranspose2d</code> で 160×160 に拡大し、最後に <code>Clip → Exp</code> で正の深度値を出力する。"
+        : TASK === "sem"
+          ? "<code>SemanticSegment</code> は FPN の P3 出力（80×80）に 3×3 Conv + 1×1 Conv を適用して Cityscapes 19 クラスのピクセルごとのスコアマップ <code>(1, 19, 80, 80)</code> を予測する（ONNX エクスポート時は入力サイズへ拡大後 <code>ArgMax</code>）。"
+          : TASK === "rtdetr"
+            ? "<code>RTDETRDecoder</code> は 3 スケールの特徴から上位 300 個のオブジェクトクエリを初期選択し、6 層の <b>Multi-Scale Deformable Attention</b>（ONNX では <code>GridSample</code>）で反復的に位置とクラスを洗練する。1 対 1 マッチング学習により <b>NMS 不要</b>で直接 300 個の予測 <code>(1, 300, 6)</code> を出力する。"
+            : REG_MAX === 1
+              ? `${META.title} の Detect は DFL（16 段階の分布予測）を廃止し、箱の 4 辺の距離を 4ch で直接予測する（<code>reg_max=1</code>）。推論時の後処理で <code>anchors</code> から xywh に変換し <code>strides</code> 倍する。`
+              : (typ(HEAD) === "v10Detect"
+                ? "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時の後処理。<code>v10Detect</code> は学習時の one2many 枝と NMS-free 用の one2one 枝の両方を内蔵している。"
+                : "後半の <code>view → transpose → softmax → conv2d（重み固定の DFL）</code> から最後の <code>cat</code> までは推論時だけ走る後処理。箱の 16 段階の分布を距離に直し、<code>anchors</code>（マスの中心）から xywh に変換して <code>strides</code> 倍する。");
 function descOf(i) {
-  if (i < 0) return `元の画像を長辺 640 に縮小し、余白を灰色（114）で埋めて 640×640 にする（letterbox）。画素値を 0〜1 にして RGB の 3 チャンネルに並べたものが <code>x</code>。`;
+  if (i < 0) return `元の画像を長辺 ${IMGSZ} に縮小し、余白を灰色（114）で埋めて ${IMGSZ}×${IMGSZ} にする（letterbox）。画素値を 0〜1 にして RGB の 3 チャンネルに並べたものが <code>x</code>。`;
   const t = typ(i), [, C, H] = outShape(i);
   if (t === "Conv") return COL(i) === 0
-    ? `3×3・ストライド 2 の畳み込みで縦横を半分（${H}×${H}）にし、チャンネルを ${C} にする。畳み込み → BatchNorm → SiLU の 3 つで 1 組。`
-    : `PAN の下向きの経路。3×3・ストライド 2 の畳み込みで縦横を半分（${H}×${H}）にして、1 段粗い特徴と合流させる。`;
+    ? `畳み込みで特徴を抽出し（${H}×${H}, ${C}ch）、BatchNorm → SiLU で整える。`
+    : `特徴マップのチャンネル変換またはストライド 2 のダウンサンプリング（${H}×${H}, ${C}ch）を行う。`;
+  if (t === "DWConv") return `Depthwise 畳み込み（グループ数 = チャンネル数）で空間解像度を半分（${H}×${H}）にしながら軽量にダウンサンプリングする。`;
+  if (t === "HGStem") return `RT-DETR（HGNetv2）の入力 Stem。複数の 3×3 / 2×2 畳み込みと MaxPool を組み合わせて 1/4 解像度（${H}×${H}, ${C}ch）の初期特徴を作る。`;
+  if (t === "HGBlock") return `HGNetv2 の基本ブロック。複数段の 3×3 / 5×5 Conv の出力をすべて <code>cat</code> し、1×1 Squeeze + Excitation Conv で ${C}ch に統合する。`;
+  if (t === "AIFI") return `RT-DETR の Transformer Encoder 層。P5（${H}×${H} = ${H * H} マス）に 2D sin-cos 位置符号化を加えて 8-head 自己注意 + FFN で画像全体の大域文脈を統合する。`;
+  if (t === "RepC3") return `RT-DETR Hybrid Encoder（CCFM）の特徴融合ブロック。1×1 Conv で 2 分岐し、片方を RepVgg ブロック列に通してから加算して ${C}ch にまとめる。`;
+  if (t === "Classify") return `ImageNet ${NC} クラス分類ヘッド。1×1 Conv で 1280ch に拡張 → Global Average Pooling → 全結合層で 1000 クラスの確率を予測する。`;
+  if (t === "Depth") return `YOLO26 の単眼深度推定ヘッド。3 スケールの特徴を融合し、<code>ConvTranspose2d</code> で 160×160 にアップサンプルして各ピクセルの深度マップを直接予測する。`;
+  if (t === "SemanticSegment") return `YOLO26 のセマンティックセグメンテーションヘッド。P3（80×80）特徴から Cityscapes ${NC} クラスのピクセル単位クラスマップを予測する。`;
+  if (t === "RTDETRDecoder") return `RT-DETR の 6 層 Deformable Transformer Decoder。300 個のオブジェクトクエリが P3/P4/P5 特徴からサンプリング（<code>GridSample</code>）して箱と 80 クラスを NMS なしで直接予測する。`;
   if (t === "SCDown") return `YOLOv10 の空間・チャンネル分離ダウンサンプリング。1×1 Conv でチャンネルを ${C} に調整してから、3×3・ストライド 2 の depthwise Conv で縦横を半分（${H}×${H}）にし、計算量を抑える。`;
   if (t === "AConv") return `YOLOv9 のダウンサンプリング層。2×2 の平均プーリング（<code>avg_pool2d</code>）で平滑化してから 3×3・ストライド 2 の Conv で縦横を半分（${H}×${H}）にし、情報の欠落を抑える。`;
   if (t === "C2f") return `1×1 Conv で広げてチャンネルを 2 つに分け（<code>chunk</code>）、片方を Bottleneck に順に通しながら途中の出力をすべて <code>cat</code> し、1×1 Conv で ${C} チャンネルにまとめる（YOLOv8/v10 の基本ブロック）。`;
@@ -766,8 +803,18 @@ function descOf(i) {
 }
 
 /* ---------- ユニット表示名 ---------- */
-const UFAM = { conv: "conv", conv_transpose2d: "conv", convtranspose: "conv", chunk: "structure", split: "structure", cat: "structure", concat: "structure", view: "structure", reshape: "structure", transpose: "structure", permute: "structure", flatten: "structure", contiguous: "structure", unsqueeze: "structure",
-  clone: "structure", getitem: "structure", slice: "structure", interpolate: "structure", resize: "structure", add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", max_pool2d: "router", maxpool: "router", avg_pool2d: "router", averagepool: "router", matmul: "attention", softmax: "attention", sigmoid: "output" };
+const UFAM = {
+  conv: "conv", conv_transpose2d: "conv", convtranspose: "conv", linear: "conv", gemm: "conv",
+  chunk: "structure", split: "structure", cat: "structure", concat: "structure", view: "structure", reshape: "structure",
+  transpose: "structure", permute: "structure", flatten: "structure", contiguous: "structure", unsqueeze: "structure", squeeze: "structure",
+  clone: "structure", getitem: "structure", slice: "structure", interpolate: "structure", resize: "structure", pad: "structure",
+  layer_norm: "structure", layernormalization: "structure", cast: "structure", where: "structure", expand: "structure", gather: "structure", gatherelements: "structure",
+  add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", relu: "ff", gelu: "ff", erf: "ff", exp: "ff", log: "ff", clip: "ff", clamp: "ff",
+  max_pool2d: "router", maxpool: "router", avg_pool2d: "router", averagepool: "router", globalaveragepool: "router", adaptive_avg_pool2d: "router",
+  reducemax: "router", reducesum: "router", topk: "router",
+  matmul: "attention", softmax: "attention", gridsample: "attention", grid_sampler: "attention",
+  sigmoid: "output", argmax: "output",
+};
 let gran = "onnx"; // "onnx" (ONNX 原始演算粒度) | "pytorch" (元の PyTorch ユニット粒度)
 const unitsOf = i => (gran === "onnx" && ONNX_OPS[i] ? ONNX_OPS[i].units : OPS[i].units);
 function unitLabel(u) {
@@ -781,10 +828,13 @@ function unitLabel(u) {
       const up = /↑\d+/.exec(u.cmt || "");
       return `ConvT${k ? " " + k : ""}${up ? " " + up[0] : ""}`;
     }
+    if (u.onnxOp === "Gemm") return `Gemm ${u.cmt || ""}`.trim();
     if (u.onnxOp === "MaxPool") return `MaxPool ${u.cmt || ""}`.trim();
     if (u.onnxOp === "AveragePool") return `AvgPool ${u.cmt || ""}`.trim();
-    if (u.onnxOp === "Resize") return "Resize ×2";
-    return ({ Add: "+ Add", Sub: "− Sub", Mul: "× Mul", Div: "÷ Div", MatMul: "@ MatMul", Sigmoid: "Sigmoid", Softmax: "Softmax", Concat: "Concat", Split: "Split", Slice: "Slice", Reshape: "Reshape", Transpose: "Transpose" })[u.onnxOp] || u.onnxOp;
+    if (u.onnxOp === "GlobalAveragePool") return "GlobalAvgPool";
+    if (u.onnxOp === "LayerNormalization") return "LayerNorm";
+    if (u.onnxOp === "Resize") return "Resize";
+    return ({ Add: "+ Add", Sub: "− Sub", Mul: "× Mul", Div: "÷ Div", MatMul: "@ MatMul", Sigmoid: "Sigmoid", Softmax: "Softmax", Relu: "ReLU", Concat: "Concat", Split: "Split", Slice: "Slice", Reshape: "Reshape", Transpose: "Transpose", GridSample: "GridSample", ArgMax: "ArgMax", TopK: "TopK" })[u.onnxOp] || u.onnxOp;
   }
   if (u.kind === "conv") {
     const [, k] = /^(\d+)×/.exec(u.cmt) || [];
@@ -794,8 +844,9 @@ function unitLabel(u) {
   if (u.kind === "conv_transpose2d") return "ConvT 2×2 ↑2";
   if (u.kind === "max_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `max_pool ${m ? m[1] + "×" + m[2] : ""}`; }
   if (u.kind === "avg_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `avg_pool ${m ? m[1] + "×" + m[2] : ""}`; }
+  if (u.kind === "adaptive_avg_pool2d") return "GlobalAvgPool";
   if (u.kind === "chunk") return "chunk(2)";
-  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", matmul: "@ matmul", interpolate: "interpolate ×2", getitem: "slice" })[u.kind] || u.kind;
+  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", relu: "ReLU", gelu: "GELU", linear: "Linear", layer_norm: "LayerNorm", matmul: "@ matmul", interpolate: "interpolate", getitem: "slice", grid_sampler: "grid_sample" })[u.kind] || u.kind;
 }
 const dimsShort = s => {
   if (!s || !s.length) return "scalar";
@@ -861,7 +912,7 @@ function subLayout(i) {
 let geo = null, zoom = 1;
 function layout() {
   const { nw, nh } = nodeDims(), COMPACT_H = 42;
-  const rowH = Array(NROWS).fill(COMPACT_H + 14), colW = [NW, NW, NW, NW], sizes = {};
+  const rowH = Array(NROWS).fill(COMPACT_H + 14), colW = Array(NCOLS).fill(NW), sizes = {};
   for (let i = 0; i < N; i++) {
     let w, h;
     if (expanded.has(i)) { const s = subLayout(i); w = s.w; h = s.h; }
@@ -873,7 +924,7 @@ function layout() {
     colW[COL(i)] = Math.max(colW[COL(i)], w);
   }
   const rowY = [TOP]; for (let r = 1; r <= NROWS; r++) rowY[r] = rowY[r - 1] + rowH[r - 1];
-  const colX = [24]; for (let c = 1; c < 4; c++) colX[c] = colX[c - 1] + colW[c - 1] + CGAP;
+  const colX = [24]; for (let c = 1; c < NCOLS; c++) colX[c] = colX[c - 1] + colW[c - 1] + CGAP;
   const box = {};
   for (let i = 0; i < N; i++) {
     const c = COL(i), r = ROW[i], cx = colX[c] + colW[c] / 2, { w, h } = sizes[i];
@@ -882,7 +933,7 @@ function layout() {
   }
   box[-1] = { x: box[0].cx - 22, y: Math.max(20, box[0].y - 40), w: 44, h: 22, cx: box[0].cx };
   const bottom = Math.max(...Object.values(box).map(b => b.y + b.h));
-  return { box, W: colX[3] + colW[3] + 30, H: bottom + 24, colX, colW, rowY };
+  return { box, W: colX[NCOLS - 1] + colW[NCOLS - 1] + 30, H: bottom + 24, colX, colW, rowY };
 }
 function portY(i, box) { return box.y + (expanded.has(i) ? 26 : box.h / 2); }
 function edgePath(a, b, k, nIn) {
@@ -898,11 +949,10 @@ function edgePath(a, b, k, nIn) {
 }
 
 /* ---------- 左図の中間画像表示トグル ---------- */
-const LAYER_GROUPS = [
-  { name: "Backbone", ids: [...Array(HEAD).keys()].filter(i => COL(i) === 0) },
-  { name: "FPN", ids: [...Array(HEAD).keys()].filter(i => COL(i) === 1) },
-  { name: "PAN", ids: [...Array(HEAD).keys()].filter(i => COL(i) === 2) },
-];
+const LAYER_GROUPS = COLS.slice(0, -1).map((title, c) => ({
+  name: title.replace(/\s*\(.*\)$/, "").replace(/^NECK · /, "").replace(/^BACKBONE.*/, "Backbone").replace(/^ENCODER.*/, "Encoder"),
+  ids: [...Array(HEAD).keys()].filter(i => COL(i) === c),
+})).filter(g => g.ids.length);
 function updateLayerVisBtn() {
   const btn = $("layer-vis-btn");
   btn.textContent = `画像表示 ${HEAD - hiddenImgs.size}/${HEAD}`;
@@ -966,7 +1016,7 @@ function renderDiagram() {
   }
   const X = G.box[-1];
   s += `<g class="node io fam-structure${sel.layer === -1 ? " lit" : ""}" data-l="-1"><title>入力画像 x</title><rect class="face" x="${X.x}" y="${X.y}" width="${X.w}" height="${X.h}" rx="11"/><text class="io-t" x="${X.cx}" y="${X.y + 15}" text-anchor="middle">x</text></g>`;
-  s += `<text class="tag" x="${X.x + X.w + 6}" y="${X.y + 14}">(1,3,640,640)</text>`;
+  s += `<text class="tag" x="${X.x + X.w + 6}" y="${X.y + 14}">(1,3,${IMGSZ},${IMGSZ})</text>`;
   for (let i = 0; i < N; i++) s += expanded.has(i) ? subSVG(i) : nodeSVG(i);
   el.innerHTML = `<svg class="dg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${G.W} ${G.H}">${s}</svg>`;
   fit();
@@ -1019,9 +1069,33 @@ function nodeSVG(i) {
     }
   } else {
     s += `<text class="label" x="${b.cx}" y="${b.y + 30}" text-anchor="middle">${esc(NAME[i])}</text>`;
-    ["P3/8 · 80×80 · 小", "P4/16 · 40×40 · 中", "P5/32 · 20×20 · 大"].forEach((t, k) => { s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${t}</text>`; });
-    const foot = TASK === "seg" ? "→ (1,116,8400) + 32 masks" : TASK === "pose" ? "→ (1,56,8400) · 17 kpts" : "→ (1,84,8400) → NMS";
-    s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">${foot}</text>`;
+    if (TASK === "classify" && D.cls) {
+      const top1 = D.cls.top[0];
+      [`GlobalAvgPool → 1280`, `Linear → ${D.cls.nc} classes`, `Top-1: ${top1.name} (${(top1.prob * 100).toFixed(1)}%)`].forEach((t, k) => {
+        s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${esc(t)}</text>`;
+      });
+      s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">→ ${tup(D.out_shape)} Softmax</text>`;
+    } else if (TASK === "depth" && D.depth) {
+      ["P3/8 + P4/16 + P5/32 融合", `ConvTranspose ↑2 (${D.depth.H}×${D.depth.W})`, `深度 ${D.depth.min}–${D.depth.max}m`].forEach((t, k) => {
+        s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${esc(t)}</text>`;
+      });
+      s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">→ ${tup(D.out_shape)} Depth</text>`;
+    } else if (TASK === "sem" && D.sem) {
+      const t2 = D.sem.shares.slice(0, 2).map(x => `${x.name} ${Math.round(x.pct)}%`).join(" · ");
+      [`P3 80×80 → ${D.sem.nc} クラス`, "ピクセル単位分類", t2].forEach((t, k) => {
+        s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${esc(t)}</text>`;
+      });
+      s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">→ ${tup(D.out_shape)} ArgMax</text>`;
+    } else if (TASK === "rtdetr") {
+      ["P3/8 · P4/16 · P5/32", "6 層 Deformable Decoder", "300 クエリ · NMS 不要"].forEach((t, k) => {
+        s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${t}</text>`;
+      });
+      s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">→ ${tup(D.out_shape)} · ${D.boxes.length} 検出</text>`;
+    } else {
+      ["P3/8 · 80×80 · 小", "P4/16 · 40×40 · 中", "P5/32 · 20×20 · 大"].forEach((t, k) => { s += `<text class="sub-l" x="${b.cx}" y="${b.y + 50 + k * 20}" text-anchor="middle">${t}</text>`; });
+      const foot = TASK === "seg" ? "→ (1,116,8400) + 32 masks" : TASK === "pose" ? "→ (1,56,8400) · 17 kpts" : "→ (1,84,8400) → NMS";
+      s += `<text class="sub-l" x="${b.cx}" y="${b.y + 110}" text-anchor="middle">${foot}</text>`;
+    }
   }
   return s + "</g>";
 }
@@ -1068,20 +1142,14 @@ function hl(t) {
 const pad = (s, n) => s.length >= n ? s + "  " : s + " ".repeat(n - s.length);
 function codeLines() {
   const L = [], add = (text, o = {}) => L.push({ text, ...o });
-  const bbEnd = LAYER_GROUPS[0].ids.at(-1), fpnStart = LAYER_GROUPS[1].ids[0], fpnEnd = LAYER_GROUPS[1].ids.at(-1);
-  const panStart = LAYER_GROUPS[2].ids[0], panEnd = LAYER_GROUPS[2].ids.at(-1);
-  add(`# ${META.title} の計算モデル: ultralytics DetectionModel の順伝播を層ごとに書き下したもの`, { plain: 1 });
+  const SEC = { [HEAD]: `Head (L${HEAD}): ${NAME[HEAD]}` };
+  LAYER_GROUPS.forEach((g, gi) => { SEC[g.ids[0]] = `${COLS[gi]}`; });
+  add(`# ${META.title} の計算モデル: ultralytics 順伝播を層ごとに書き下したもの`, { plain: 1 });
   add(`# パラメータ ${fmt(D.total_params)} 個 · 行末の ⊞ か行のダブルクリックで、その層を ${gran === "onnx" ? `ONNX 原始演算 (${ONNX_FILE})` : "PyTorch の演算"} に展開`, { plain: 1 });
   add(`import torch, torch.nn.functional as F`, { plain: 1 });
   add(``, { plain: 1 });
-  add(`class ${META.title}(DetectionModel):`, { plain: 1 });
-  add(`    def forward(self, x):                   # x: (1,3,640,640) RGB 0〜1, letterbox 済み`, { layer: -1 });
-  const SEC = {
-    0: `Backbone (L0–L${bbEnd}): 解像度を 1/32 まで下げながら特徴を作る`,
-    [fpnStart]: `Neck · FPN (L${fpnStart}–L${fpnEnd}): 拡大して浅い層と合流（上向き）`,
-    [panStart]: `Neck · PAN (L${panStart}–L${panEnd}): 縮小して深い層と合流（下向き）`,
-    [HEAD]: `Head (L${HEAD}): 3 つの解像度で箱とクラスを予測`,
-  };
+  add(`class ${META.title.replace(/[^A-Za-z0-9_]/g, "_")}(nn.Module):`, { plain: 1 });
+  add(`    def forward(self, x):                   # x: (1,3,${IMGSZ},${IMGSZ}) RGB 0〜1, letterbox 済み`, { layer: -1 });
   for (let i = 0; i < N; i++) {
     if (SEC[i]) add(`        # === ${SEC[i]} ===`, { plain: 1 });
     const ins = inputsOf(i).map(vname), arg = ins.length > 1 ? `[${ins.join(", ")}]` : ins[0], ex = expanded.has(i);
@@ -1095,7 +1163,13 @@ function codeLines() {
       us.forEach((u, k) => add(pad(`            ${u.lhs} = ${u.rhs}`, 64) + `# ${u.cmt ? u.cmt + " " : ""}→ ${shapeTxt(u.out)}`, { layer: i, unit: k, sub: 1 }));
     }
   }
-  const retCmt = TASK === "seg" ? "(1,116,8400), (1,32,160,160) → NMS & マスク合成" : TASK === "pose" ? "(1,56,8400) → NMS & 17 キーポイント骨格" : "(1,84,8400) → NMS（conf 0.25, IoU 0.7）で箱にする";
+  const retCmt = TASK === "seg" ? "(1,116,8400), (1,32,160,160) → NMS & マスク合成"
+    : TASK === "pose" ? "(1,56,8400) → NMS & 17 キーポイント骨格"
+    : TASK === "classify" ? `${tup(D.out_shape)} → ImageNet ${NC} クラス Softmax 確率`
+    : TASK === "depth" ? `${tup(D.out_shape)} → ピクセルごとの推定深度マップ`
+    : TASK === "sem" ? `${tup(D.out_shape)} → Cityscapes ${NC} クラスピクセル分類`
+    : TASK === "rtdetr" ? `${tup(D.out_shape)} → 300 クエリ直接検出（NMS 不要）`
+    : "(1,84,8400) → NMS（conf 0.25, IoU 0.7）で箱にする";
   add(`        return x${HEAD}                          # ${retCmt}`, { layer: HEAD });
   return L;
 }
@@ -1138,7 +1212,7 @@ function renderValues() {
   const cardTitle = cd ? `入力 · ch${cd.id} ${esc(cd.name)}（${fBoxes.length ? fBoxes.length + "個" : fmtScore(cd.maxscore)}）` : `入力画像${D.boxes.length ? " + 検出結果" : ""}`;
   const heatBtn = cd ? `L${i} の ${esc(cd.name)} 寄与を重ねる` : `L${i} の反応を重ねる`;
   const inferTip = META.canInfer ? "<br>画像をドロップ・貼り付けしても差し替えられる（全層をブラウザで再計算）" : "";
-  const card = `<div class="input-card" id="input-card"><div class="card-head"><span class="card-title">${cardTitle}</span><span class="card-shape">(1,3,640,640)</span></div>
+  const card = `<div class="input-card" id="input-card"><div class="card-head"><span class="card-title">${cardTitle}</span><span class="card-shape">(1,3,${IMGSZ},${IMGSZ})</span></div>
     <canvas id="in-canvas" width="640" height="640"></canvas>
     <div class="mini-row"><button type="button" class="mini${showHeat && i >= 0 && i < HEAD ? "" : " active"}" data-heat="0">入力と検出</button>${i >= 0 && i < HEAD ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">${heatBtn}</button>` : ""}</div>
     <div class="tip">${esc(D.source)} · 元 ${D.orig[0]}×${D.orig[1]}${inferTip}</div></div>`;
@@ -1201,6 +1275,51 @@ function tensorsOf(i) {
     d += `</div>`;
   }
   if (i === HEAD) {
+    if (TASK === "classify" && D.cls) {
+      d += `<div class="sec">ImageNet ${D.cls.nc} クラス予測 Top-${D.cls.top.length}（クリックでそのクラスの HiResCAM を全層で表示）</div><div class="prob-list">`;
+      const mxP = Math.max(0.01, D.cls.top[0].prob);
+      for (const t of D.cls.top) {
+        const w = Math.max(2, Math.round(t.prob / mxP * 100));
+        d += `<div class="prob-row${selCls === t.id ? " active" : ""}" data-pick-cls="${t.id}" title="クリックで #${t.id} ${esc(t.name)} の HiResCAM を表示"><span class="pn">#${t.id} ${esc(t.name)}</span><span class="pb"><i style="width:${w}%"></i></span><span class="pv">${(t.prob * 100).toFixed(1)}%</span></div>`;
+      }
+      d += `</div><div class="formula">Softmax 後の上位確率。クラスをクリックすると、Backbone L0–L${HEAD - 1} のどの領域がその予測に寄与したかを HiResCAM で確認できます。</div>`;
+    } else if (TASK === "depth" && D.depth) {
+      const dp = D.depth;
+      d += `<div class="sec">単眼深度推定マップ ${tup(D.out_shape)}（近距離が明るい逆深度 1/d と生深度 d）</div><div class="tensors">`;
+      d += `<div class="tbox"><div class="t">逆深度 1/d（近いほど明るい）</div>${canv(`data-depth-inv="1"`, 170)}</div>`;
+      d += `<div class="tbox"><div class="t">元画像 + 逆深度重ね合わせ</div>${canv(`data-depth-ov="1"`, 170)}</div>`;
+      d += `<div class="tbox"><div class="t">生深度 d（遠いほど明るい）</div>${canv(`data-depth-raw="1"`, 170)}</div>`;
+      d += `<div class="tbox dfl">${histSVG(dp.stats, "推定深度 d の分布", 170)}</div></div>`;
+      d += `<div class="formula">min=${dp.min} · median=${dp.median} · mean=${dp.mean} · max=${dp.max} · std=${dp.std}（出力解像度 ${dp.H}×${dp.W}）</div>`;
+    } else if (TASK === "sem" && D.sem) {
+      d += `<div class="sec">Cityscapes ${D.sem.nc} クラス セマンティックセグメンテーション（${D.sem.H}×${D.sem.W}）</div><div class="tensors">`;
+      d += `<div class="tbox"><div class="t">クラス色分けマスク</div>${canv(`data-sem-mask="1"`, 180)}</div>`;
+      d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-sem-ov="1"`, 180)}</div>`;
+      if (cd && cd.probImg) d += `<div class="tbox"><div class="t">ch${cd.id} ${esc(cd.name)} 確率マップ</div>${canv(`data-sem-prob="1"`, 180)}</div>`;
+      d += `</div><div class="sec">予測クラス面積割合（クリックでそのクラスの確率マップ &amp; 全層 HiResCAM を表示）</div><div class="prob-list">`;
+      const mxPct = Math.max(1, D.sem.shares[0].pct);
+      for (const sh of D.sem.shares) {
+        const w = sh.pct > 0 ? Math.max(2, Math.round(sh.pct / mxPct * 100)) : 0;
+        d += `<div class="prob-row${selCls === sh.id ? " active" : ""}" data-pick-cls="${sh.id}" title="クリックで ${esc(sh.name)} の HiResCAM を表示"><span class="sem-swatch" style="background:${sh.color}"></span><span class="pn">${sh.id}: ${esc(sh.name)}</span><span class="pb"><i style="width:${w}%;background:${sh.color}"></i></span><span class="pv">${sh.pct.toFixed(1)}%</span></div>`;
+      }
+      d += `</div>`;
+    } else if (TASK === "rtdetr" && D.rtdetr) {
+      const fCands = filteredCands(), fBoxes = filteredBoxes();
+      d += renderClassQuickBar(D, selCls);
+      d += `<div class="sec">RT-DETR 300 オブジェクトクエリ直接検出（NMS 不要 · conf ≥ 0.35: ${fBoxes.length} 個 / conf ≥ 0.15: ${fCands.length} 個）</div><div class="tensors">`;
+      d += `<div class="tbox"><div class="t">クエリ候補 ${fCands.length} 個 (≥0.15)</div>${canv(`id="fig-cand"`, 180)}</div>`;
+      d += `<div class="tbox"><div class="t">検出結果 ${fBoxes.length} 個 (≥0.35, NMSなし)</div>${canv(`id="fig-final"`, 180)}</div>`;
+      d += `<div class="tbox dfl">${histSVG(D.rtdetr.scoreStats, "全 300 クエリの確信度分布", 170)}</div>`;
+      const listHtml = fBoxes.length
+        ? fBoxes.slice(0, 12).map(b => `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
+        : `<div class="formula">確信度 0.35 以上のクエリなし</div>`;
+      d += `<div class="det-list" style="flex:1;min-width:190px">${listHtml}</div></div>`;
+      d += `<div class="sec">上位オブジェクトクエリ（全 ${D.rtdetr.numQueries} クエリ中 Top-${D.rtdetr.topQueries.length}）</div><div class="prob-list">`;
+      for (const q of D.rtdetr.topQueries.slice(0, 10)) {
+        d += `<div class="prob-row${selCls === q.cls ? " active" : ""}" data-pick-cls="${q.cls}"><span class="pn">Q#${q.q} · ${esc(q.name)}</span><span class="pb"><i style="width:${Math.round(q.conf * 100)}%;background:${CLS_COLOR(q.name)}"></i></span><span class="pv">${q.conf.toFixed(3)}</span></div>`;
+      }
+      d += `</div>`;
+    } else {
     const lvs = activeLevels(), fCands = filteredCands(), fBoxes = filteredBoxes(), f = activeDfl();
     d += renderClassQuickBar(D, selCls);
     d += `<div class="sec">${cd ? `クラス ch ${cd.id}「${esc(cd.name)}」の確信度（sigmoid 後）· 解像度ごと（3 スケール共通基準）` : `クラス（${NC}ch）の最大確信度（sigmoid 後）· 解像度ごと`}</div><div class="tensors">`;
@@ -1251,6 +1370,7 @@ function tensorsOf(i) {
     const figLbl = f.probs ? `期待値 × ${f.stride} = 中心からの距離` : `予測値 × ${f.stride} = 中心からの距離`;
     d += `<div class="sec">${boxHdr}</div>`;
     d += `<div class="tensors"><div class="tbox dfl">${dflSVG(f)}</div><div class="tbox"><div class="t">${figLbl}</div>${canv(`id="fig-dfl"`, 180)}</div></div>`;
+    }
   }
   if (i === -1) d += `<div class="sec">チャンネルごとの値</div><div class="tensors">${["R", "G", "B"].map((c, k) => `<div class="tbox"><div class="t">x[0, ${k}] (${c})</div>${canv(`data-rgb="${k}"`, 120)}</div>`).join("")}</div>`;
   return d;
@@ -1371,7 +1491,7 @@ async function fillValues() {
       if (showExtras && TASK === "seg") await drawSegMasks(g, fBoxes, D.names, Math.round(640 * s), 0.45);
       drawBoxes(g, fBoxes, D.names, s, lw, label);
       if (showExtras && TASK === "pose") drawPoseSkeletons(g, fBoxes, D.pose, s);
-    } else if (cd) drawDflAnchorBox(g, dfl, s, lw, label);
+    } else if (cd && dfl) drawDflAnchorBox(g, dfl, s, lw, label);
   };
   const ic = $("in-canvas");
   if (ic) {
@@ -1399,7 +1519,24 @@ async function fillValues() {
   }
   const fc = $("fig-cand"); if (fc) overlay(fc, null, 0, 320).then(g => { g.globalAlpha = 0.6; drawBoxes(g, fCands, D.names, 0.5, 1.5, false); g.globalAlpha = 1; });
   const ff = $("fig-final"); if (ff) overlay(ff, null, 0, 320).then(g => drawTarget(g, 0.5, 2, true, true));
-  const fd = $("fig-dfl"); if (fd) drawDflFigure(fd, D.image, dfl);
+  const fd = $("fig-dfl"); if (fd && dfl) drawDflFigure(fd, D.image, dfl);
+  if (D.depth) {
+    for (const c of body.querySelectorAll("canvas[data-depth-inv]")) colorized(D.depth.invMap, c);
+    for (const c of body.querySelectorAll("canvas[data-depth-raw]")) colorized(D.depth.map, c);
+    for (const c of body.querySelectorAll("canvas[data-depth-ov]")) overlay(c, D.depth.invMap, 0.65, 320);
+  }
+  if (D.sem) {
+    for (const c of body.querySelectorAll("canvas[data-sem-mask]")) {
+      loadImg(D.sem.maskImg).then(im => { c.width = c.height = 180; const g = c.getContext("2d"); g.imageSmoothingEnabled = false; g.drawImage(im, 0, 0, 180, 180); });
+    }
+    for (const c of body.querySelectorAll("canvas[data-sem-ov]")) {
+      Promise.all([loadImg(D.image), loadImg(D.sem.maskImg)]).then(([im, mk]) => {
+        c.width = c.height = 320; const g = c.getContext("2d");
+        g.drawImage(im, 0, 0, 320, 320); g.globalAlpha = 0.52; g.imageSmoothingEnabled = false; g.drawImage(mk, 0, 0, 320, 320); g.globalAlpha = 1;
+      });
+    }
+    if (cd && cd.probImg) for (const c of body.querySelectorAll("canvas[data-sem-prob]")) colorized(cd.probImg, c);
+  }
   if (D.seg) {
     for (const c of body.querySelectorAll("canvas[data-proto]")) {
       const p = D.seg.protos[+c.dataset.proto];
@@ -1428,23 +1565,28 @@ function renderAll(body) {
   const cd = clsData(), fBoxes = filteredBoxes(), dfl = activeDfl();
   const hdr = cd ? `各層の「${esc(cd.name)}」に対する寄与（${cd.method === "hirescam" ? "HiResCAM" : "空間相関"}）。クリックでその層を選ぶ。` : `各層の出力（全チャンネルの |値| 平均）。クリックでその層を選ぶ。`;
   let s = `<div class="formula" style="margin-bottom:8px">${hdr}</div><div class="all">`;
-  s += `<div class="card fam-structure${sel.layer === -1 ? " active" : ""}" data-l="-1"><div class="h"><b>x</b>入力</div><canvas data-final="0"></canvas><div class="s">3×640×640</div></div>`;
+  s += `<div class="card fam-structure${sel.layer === -1 ? " active" : ""}" data-l="-1"><div class="h"><b>x</b>入力</div><canvas data-final="0"></canvas><div class="s">3×${IMGSZ}×${IMGSZ}</div></div>`;
   for (let i = 0; i < N; i++) {
     const [, C, H, W] = outShape(i);
     s += `<div class="card fam-${famOf(i)}${sel.layer === i ? " active" : ""}" data-l="${i}"><div class="h"><b>L${i}</b>${esc(NAME[i])}</div>`;
     if (i < HEAD) s += `<canvas data-mean="${i}"></canvas><div class="s">${cd && !cd.layers[i].active ? "寄与なし · " : ""}${C}×${H}×${W}</div>`;
+    else if (TASK === "depth" && D.depth) s += `<canvas data-depth-inv="1"></canvas><div class="s">${tup(D.out_shape)} · ${D.depth.min}–${D.depth.max}m</div>`;
+    else if (TASK === "sem" && D.sem) s += `<canvas data-sem-mask="1"></canvas><div class="s">${tup(D.out_shape)} · ${D.sem.nc}ch</div>`;
+    else if (TASK === "classify" && D.cls) s += `<canvas data-final="0"></canvas><div class="s">${esc(D.cls.top[0].name)} (${(D.cls.top[0].prob * 100).toFixed(0)}%)</div>`;
     else s += `<canvas data-final="1"></canvas><div class="s">${tup(D.out_shape)} → ${cd && !fBoxes.length ? `最大 ${fmtScore(cd.maxscore)}` : `${fBoxes.length} 個`}</div>`;
     s += `</div>`;
   }
   body.innerHTML = s + "</div>";
   for (const c of body.querySelectorAll("canvas[data-mean]")) colorized(layerMapSrc(+c.dataset.mean), c);
+  if (D.depth) for (const c of body.querySelectorAll("canvas[data-depth-inv]")) colorized(D.depth.invMap, c);
+  if (D.sem) for (const c of body.querySelectorAll("canvas[data-sem-mask]")) loadImg(D.sem.maskImg).then(im => { c.width = c.height = 160; const g = c.getContext("2d"); g.imageSmoothingEnabled = false; g.drawImage(im, 0, 0, 160, 160); });
   for (const c of body.querySelectorAll("canvas[data-final]")) overlay(c, null, 0, 320).then(async g => {
     if (c.dataset.final === "1") {
       if (fBoxes.length) {
         if (TASK === "seg") await drawSegMasks(g, fBoxes, D.names, 320, 0.45);
         drawBoxes(g, fBoxes, D.names, 0.5, 2, false);
         if (TASK === "pose") drawPoseSkeletons(g, fBoxes, D.pose, 0.5);
-      } else if (cd) drawDflAnchorBox(g, dfl, 0.5, 2, false);
+      } else if (cd && dfl) drawDflAnchorBox(g, dfl, 0.5, 2, false);
     }
   });
 }
@@ -1459,7 +1601,7 @@ function strip() {
     } else if (u) {
       el.innerHTML = `L${i} · ${esc(u.lhs)} = ${esc(u.rhs)} <span class="m">· ${u.ops.map(o => o.op).join(" → ")} · ${shapeTxt(u.out)}</span>`;
     }
-  } else if (i < 0) el.innerHTML = `x · 入力 (1,3,640,640) <span class="m">· ${esc(D.source)} を letterbox</span>`;
+  } else if (i < 0) el.innerHTML = `x · 入力 (1,3,${IMGSZ},${IMGSZ}) <span class="m">· ${esc(D.source)} を letterbox</span>`;
   else el.innerHTML = `L${i} · ${vname(i)} = self.model[${i}](${inputsOf(i).map(vname).join(", ")}) <span class="m">· ${esc(spec(i))} · → ${tup(outShape(i))} · ${fmt(paramsOf(i))} params · ${gran === "onnx" ? `ONNX 演算 ${ONNX_OPS[i].units.length} 個` : `PyTorch の演算 ${OPS[i].units.reduce((a, u) => a + u.ops.length, 0)} 回`}</span>`;
 }
 function renderAllPanes() { renderDiagram(); renderCode(); renderValues(); strip(); }
@@ -1489,7 +1631,27 @@ function scrollToNode(i, u) {
 }
 function badge() {
   const cd = clsData();
-  if (cd) { $("det-badge").textContent = `表示: ch${cd.id} ${cd.name}` + (cd.count ? ` ×${cd.count}` : ` (${fmtScore(cd.maxscore)})`); return; }
+  if (cd) {
+    $("det-badge").textContent = TASK === "sem"
+      ? `表示: ${cd.id}:${cd.name} (${cd.pct}%)`
+      : TASK === "classify"
+        ? `表示: #${cd.id} ${cd.name} (${(cd.maxscore * 100).toFixed(1)}%)`
+        : `表示: ch${cd.id} ${cd.name}` + (cd.count ? ` ×${cd.count}` : ` (${fmtScore(cd.maxscore)})`);
+    return;
+  }
+  if (TASK === "classify" && D.cls) {
+    const t0 = D.cls.top[0];
+    $("det-badge").textContent = `予測: ${t0.name} (${(t0.prob * 100).toFixed(1)}%)`;
+    return;
+  }
+  if (TASK === "depth" && D.depth) {
+    $("det-badge").textContent = `深度: ${D.depth.min}–${D.depth.max}m (平均 ${D.depth.mean}m)`;
+    return;
+  }
+  if (TASK === "sem" && D.sem) {
+    $("det-badge").textContent = "領域: " + D.sem.shares.slice(0, 3).map(s => `${s.name} ${Math.round(s.pct)}%`).join(" · ");
+    return;
+  }
   const c = {}; for (const b of D.boxes) c[b.name] = (c[b.name] || 0) + 1;
   $("det-badge").textContent = "検出: " + (D.boxes.length ? Object.entries(c).map(([k, v]) => v > 1 ? `${k}×${v}` : k).join(" · ") : "なし");
 }
@@ -1602,7 +1764,15 @@ $("gran-onnx").textContent = `ONNX (${ONNX_TOTAL})`;
 $("gran-pt").textContent = `PyTorch (${PT_TOTAL})`;
 $("expand-all").title = `全 ${N} 層を現在の粒度で展開`;
 $("spec-pill").textContent = `${N} 層 (L0–L${HEAD}) · ONNX ${ONNX_TOTAL} ops · ${fmt(D.total_params)} params · ダブルクリックで展開`;
-clsPicker.populate();
+if (TASK === "depth" || !D.classOrder || !D.classOrder.length) {
+  $("cls-bar").hidden = true;
+} else {
+  const clLbl = $("cls-bar").querySelector(".lbl"), cpBtn = $("cls-picker-btn");
+  if (TASK === "classify") { clLbl.textContent = `Top-${D.classOrder.length} クラス:`; cpBtn.textContent = "一覧"; }
+  else if (TASK === "sem") { clLbl.textContent = `クラス (${NC}ch):`; cpBtn.textContent = `${NC}ch 一覧`; }
+  else if (TASK === "rtdetr") { clLbl.textContent = `クラス (Top-${D.classOrder.length}):`; cpBtn.textContent = "一覧"; }
+  clsPicker.populate();
+}
 badge();
 renderAllPanes();
 
