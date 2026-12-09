@@ -279,23 +279,42 @@ def _map_pt_units(units, pt_units):
         for o in pu.get("ops", []):
             by_op_path.setdefault(o["path"], []).append(pu["u"])
 
-    # Pass 1: exact weight-path match for Conv / ConvTranspose, and pass through SiLU (act/Sigmoid, act/Mul)
+    # Pass 1: exact weight-path match for Conv / ConvTranspose, and act/Sigmoid/Mul -> SiLU, Relu -> ReLU
+    by_u = {pu["u"]: pu for pu in pt_units}
+    conv_mod_path = {}
     assigned = [None] * len(units)
     for k, u in enumerate(units):
         op = u["onnxOp"]
         if op in ("Conv", "ConvTranspose"):
             wname = u["inputs"][1]["name"] if len(u["inputs"]) > 1 else ""
-            # e.g. 'model.23.cv3.0.0.0.conv.weight' -> 'model.23.cv3.0.0.0' or 'model.23.cv2.0.2.weight' -> 'model.23.cv2.0.2'
             mod_path = re.sub(r"\.(?:conv\.)?weight$", "", wname)
-            cands = by_base.get(mod_path) or by_op_path.get(re.sub(r"\.weight$", "", wname))
+            conv_mod_path[k] = mod_path
+            cands = by_base.get(mod_path) or by_op_path.get(re.sub(r"\.weight$", "", wname)) or []
             if cands:
-                assigned[k] = cands[0]
+                # BN-fused ONNX Conv corresponds numerically to F.batch_norm if present, otherwise Conv2d
+                bn_cand = next((c for c in cands if by_u[c]["kind"] == "batch_norm"), None)
+                conv_cand = next((c for c in cands if by_u[c]["kind"] in ("conv", "conv_transpose2d")), None)
+                assigned[k] = bn_cand if bn_cand is not None else (conv_cand if conv_cand is not None else cands[0])
                 continue
         if op in ("Sigmoid", "Mul") and "/act/" in u["onnxName"]:
             for s in u["srcs"]:
+                mp = conv_mod_path.get(s)
+                if mp and mp in by_base:
+                    silu_cand = next((c for c in by_base[mp] if by_u[c]["kind"] == "silu"), None)
+                    if silu_cand is not None:
+                        assigned[k] = silu_cand
+                        break
                 if assigned[s] is not None and units[s]["onnxOp"] == "Conv":
                     assigned[k] = assigned[s]
                     break
+        if op == "Relu":
+            for s in u["srcs"]:
+                mp = conv_mod_path.get(s)
+                if mp and mp in by_base:
+                    relu_cand = next((c for c in by_base[mp] if by_u[c]["kind"] == "relu"), None)
+                    if relu_cand is not None:
+                        assigned[k] = relu_cand
+                        break
 
     # Pass 2: match remaining nodes by (kind compatibility, normalized path, output shape, sequential order)
     used_counts = {}

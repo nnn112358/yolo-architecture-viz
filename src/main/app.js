@@ -151,11 +151,11 @@ const UFAM = {
   chunk: "structure", split: "structure", cat: "structure", concat: "structure", view: "structure", reshape: "structure",
   transpose: "structure", permute: "structure", flatten: "structure", contiguous: "structure", unsqueeze: "structure", squeeze: "structure",
   clone: "structure", getitem: "structure", slice: "structure", interpolate: "structure", resize: "structure", pad: "structure",
-  layer_norm: "structure", layernormalization: "structure", cast: "structure", where: "structure", expand: "structure", gather: "structure", gatherelements: "structure",
+  layer_norm: "structure", layernormalization: "structure", batch_norm: "structure", cast: "structure", where: "structure", expand: "structure", gather: "structure", gatherelements: "structure",
   add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", relu: "ff", gelu: "ff", erf: "ff", exp: "ff", log: "ff", clip: "ff", clamp: "ff",
   max_pool2d: "router", maxpool: "router", avg_pool2d: "router", averagepool: "router", globalaveragepool: "router", adaptive_avg_pool2d: "router",
   reducemax: "router", reducesum: "router", topk: "router",
-  matmul: "attention", softmax: "attention", gridsample: "attention", grid_sampler: "attention",
+  matmul: "attention", softmax: "attention", gridsample: "attention", grid_sampler: "attention", multi_head_attention_forward: "attention",
   sigmoid: "output", argmax: "output",
 };
 let gran = "onnx"; // "onnx" (ONNX 原始演算粒度) | "pytorch" (元の PyTorch ユニット粒度)
@@ -185,11 +185,12 @@ function unitLabel(u) {
     return `${name} ${k}×${k}${u.cmt.includes("s2") ? " s2" : ""}${u.cmt.includes("depthwise") ? " dw" : ""}`;
   }
   if (u.kind === "conv_transpose2d") return "ConvT 2×2 ↑2";
+  if (u.kind === "batch_norm") return `BatchNorm${u.cmt ? " " + u.cmt : ""}`;
   if (u.kind === "max_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `max_pool ${m ? m[1] + "×" + m[2] : ""}`; }
   if (u.kind === "avg_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `avg_pool ${m ? m[1] + "×" + m[2] : ""}`; }
   if (u.kind === "adaptive_avg_pool2d") return "GlobalAvgPool";
   if (u.kind === "chunk") return "chunk(2)";
-  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", relu: "ReLU", gelu: "GELU", linear: "Linear", layer_norm: "LayerNorm", matmul: "@ matmul", interpolate: "interpolate", getitem: "slice", grid_sampler: "grid_sample" })[u.kind] || u.kind;
+  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", relu: "ReLU", gelu: "GELU", linear: "Linear", layer_norm: "LayerNorm", matmul: "@ matmul", multi_head_attention_forward: "MultiheadAttn", interpolate: "interpolate", getitem: "slice", grid_sampler: "grid_sample" })[u.kind] || u.kind;
 }
 const dimsShort = s => {
   if (!s || !s.length) return "scalar";

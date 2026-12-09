@@ -1,10 +1,9 @@
-"""YOLO11n の順伝播で実際に呼ばれる PyTorch 演算を記録し、層ごとの「中身」を ops.json に書き出す。
+"""YOLO / RT-DETR の順伝播で実際に呼ばれる全 PyTorch 演算を省略なしで記録し、ops.json に書き出す。
 
 - TorchFunctionMode で torch / Tensor の関数呼び出しを捕まえる
-- フォワードフックで、その時点で実行中の nn.Module（model.2.m.0.cv1.conv など）を対応付ける
-- 出力テンソルを覚えておき、各演算の入力がどの演算の何番目の出力かをたどってデータの流れ（DAG）を作る
-- Conv2d → BatchNorm2d → SiLU の 3 つ組は、ultralytics の Conv モジュール 1 個としてまとめる
-- まとめた単位ごとに、実際の引数で書いた PyTorch の 1 行（t3 = F.silu(...)）を作る
+- フォワードフックの動的コールスタックから実行中の nn.Module パス（共有 ReLU/SiLU 含む）を正確に解決する
+- 出力テンソルを追跡して DAG を構築し、in-place 演算（ReLU/SiLU/Dropout 等）も入力元を正確に保持する
+- Conv2d・BatchNorm2d・SiLU を含むすべての PyTorch 演算を 1 演算 1 ノードで展開表示する
 """
 import argparse, base64, json, linecache, os, pathlib, re, sys
 import cv2, numpy as np, torch
@@ -85,6 +84,19 @@ def enc(v):
         return ["lit", list(v) if isinstance(v, list) else tuple(v)]
     return ["lit", v]
 
+def resolve_path():
+    """現在のフォワード呼び出しスタックから正確なモジュールパスを解決する（共有 ReLU/SiLU 等にも対応）。"""
+    cur_path = names[stack[0]]
+    for prev, cur in zip(stack, stack[1:]):
+        found = None
+        for attr, child in prev._modules.items():
+            if child is cur:
+                found = f"{cur_path}.{attr}" if cur_path else attr
+                break
+        cur_path = found if found is not None else names[cur]
+    return cur_path
+
+
 class Rec(TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
@@ -94,23 +106,32 @@ class Rec(TorchFunctionMode):
         o = shp(out)
         if o is None: return out
         mod = stack[-1]
-        path = names[mod]
-        if type(mod).__name__ == "SiLU" and len(stack) > 1: path = names[stack[-2]] + ".act"  # 共有インスタンスなので親で呼ぶ
+        path = resolve_path()
         parts = path.split(".")
         if len(parts) < 2 or parts[0] != "model": return out
         srcs = []
         for t in tensors(list(args) + list(kwargs.values())):
             if id(t) in producer and producer[id(t)][0] not in srcs: srcs.append(producer[id(t)][0])
+        # in-place 演算で id(out) == id(in) になるため、producer 更新前に引数をエンコードする
+        enc_args = [enc(a) for a in args]
+        enc_kw = {k: enc(v) for k, v in kwargs.items()}
         idx = len(ops)
         outs = list(tensors(out))
+        saved_outs = [t.detach().clone() for t in outs]
         for k, t in enumerate(outs): producer[id(t)] = (idx, k if len(outs) > 1 else None); keep.append(t)
         fr = frames()
         leaf = len(list(mod.children())) == 0
-        ops.append(dict(_t=outs, i=idx, layer=int(parts[1]), path=path, mod=type(mod).__name__, op=n, srcs=srcs, nout=len(outs),
-                        args=[enc(a) for a in args], kw={k: enc(v) for k, v in kwargs.items()},
+        if n == "F.multi_head_attention_forward":
+            p_cnt = sum(p.numel() for p in mod.parameters())
+        elif leaf and n in ("torch.conv2d", "torch.conv_transpose2d", "F.batch_norm", "F.linear", "torch.linear", "F.layer_norm"):
+            p_cnt = sum(p.numel() for p in mod.parameters(recurse=False))
+        else:
+            p_cnt = 0
+        ops.append(dict(_t=saved_outs, i=idx, layer=int(parts[1]), path=path, mod=type(mod).__name__, op=n, srcs=srcs, nout=len(outs),
+                        args=enc_args, kw=enc_kw,
                         ins=[s for s in (shp(a) for a in args) if s is not None], out=o,
                         repr=repr(mod) if leaf else None,
-                        params=sum(p.numel() for p in mod.parameters(recurse=False)) if leaf and n in ("torch.conv2d", "torch.conv_transpose2d", "F.batch_norm", "F.linear", "torch.linear", "F.layer_norm") else 0,
+                        params=p_cnt,
                         code=dict(file=fr[0][0], line=fr[0][1], text=fr[0][2]) if fr else None,
                         site=dict(file=fr[1][0], line=fr[1][1], text=fr[1][2]) if len(fr) > 1 else None))
         return out
@@ -124,17 +145,11 @@ with torch.no_grad():
             if isinstance(v, torch.Tensor) and id(v) not in tnames: tnames[id(v)] = f"{mn}.{k}"
     with Rec(): model(X)
 
-# ---------- 層ごとの「ユニット」にまとめる ----------
+# ---------- 層ごとの全 PyTorch 演算を 1 演算 1 ノードで構築 ----------
 by_op, layers = {}, {}
 for o in ops:
     L = o["layer"]; units = layers.setdefault(L, [])
-    p = by_op.get(o["srcs"][0]) if o["srcs"] else None
-    prev = units[p[1]] if p and p[0] == L else None
     base = o["path"].rsplit(".", 1)[0]
-    # BatchNorm / SiLU が同じ Conv の conv2d の直後に来たらまとめる
-    if prev and prev["kind"] == "conv" and o["op"] in ("F.batch_norm", "F.silu") and prev["base"] == base and len(o["srcs"]) == 1:
-        prev["ops"].append(o); prev["out"] = o["out"]; prev["params"] += o["params"]
-        by_op[o["i"]] = (L, prev["u"]); continue
     srcs, ext = [], []
     for s in o["srcs"]:
         q = by_op[s]
@@ -143,7 +158,7 @@ for o in ops:
     if any(a[0] == "x" for a in o["args"]): ext.append("x")
     srcs = sorted(set(srcs), key=srcs.index); ext = sorted(set(ext), key=ext.index)
     kind = "conv" if o["op"] == "torch.conv2d" else o["op"].split(".")[-1]
-    u = dict(u=len(units), kind=kind, base=base if kind == "conv" else o["path"], srcs=srcs, ext=ext, ops=[o], out=o["out"], params=o["params"])
+    u = dict(u=len(units), kind=kind, base=base if kind in ("conv", "batch_norm", "silu", "relu") else o["path"], srcs=srcs, ext=ext, ops=[o], out=o["out"], params=o["params"])
     units.append(u); by_op[o["i"]] = (L, u["u"])
 
 # ---------- 各ユニットを PyTorch の 1 行に書き直す ----------
@@ -197,6 +212,10 @@ def conv_rhs(u, L):
 def rhs(u, L):
     if u["kind"] == "conv": return conv_rhs(u, L)
     o = u["ops"][0]; a = [fmt(x, L) for x in o["args"]]
+    if o["op"] == "F.batch_norm" and len(a) >= 2:
+        bn = a[1].rsplit(".", 1)[0]
+        ch = o["out"][1] if isinstance(o["out"], list) and len(o["out"]) > 1 else ""
+        return f"F.batch_norm({a[0]}, {bn})", (f"{ch}ch" if ch else "")
     kw = [f"{k}={fmt(v, L)}" for k, v in o["kw"].items() if k not in DROP and not (v[0] == "lit" and v[1] is None)]
     ns, name = o["op"].split(".")
     if ns == "Tensor":
@@ -287,7 +306,7 @@ for L, units in sorted(layers.items()):
     compact = len(units) > 120  # RT-DETR Decoder のような巨大層は HTML 容量を抑える
     for u in units:
         ts = u.pop("_t")
-        if (u["u"] == len(units) - 1 and L < HEAD_IDX) or (compact and u["u"] < len(units) - 1 and u["kind"] not in ("conv", "linear", "softmax", "sigmoid")):
+        if (u["u"] == len(units) - 1 and L < HEAD_IDX) or (compact and u["u"] < len(units) - 1 and u["kind"] not in ("conv", "batch_norm", "silu", "relu", "linear", "softmax", "sigmoid")):
             vals[str(L)].append(None); continue
         vals[str(L)].append([visual(t) for t in ts[:3]])
 json.dump(vals, open(OUT_VALS, "w"), separators=(",", ":"))
