@@ -680,7 +680,16 @@ const inputsOf = i => { const f = OPS[i].f; return (Array.isArray(f) ? f : [f]).
 const usersOf = i => [...Array(N).keys()].filter(j => inputsOf(j).includes(i));
 const vname = j => j < 0 ? "x" : "x" + j;
 const outShape = i => i < 0 ? [1, 3, IMGSZ, IMGSZ] : i < HEAD ? [1, D.layers[i].C, D.layers[i].H, D.layers[i].W] : D.out_shape;
-const paramsOf = i => OPS[i].units.reduce((s, u) => s + u.params, 0);
+const paramsOf = i => {
+  const seen = new Set();
+  return OPS[i].units.reduce((s, u) => {
+    if (!u.params) return s;
+    const p = u.ops && u.ops[0] && u.ops[0].path;
+    if (p && seen.has(p)) return s;
+    if (p) seen.add(p);
+    return s + u.params;
+  }, 0);
+};
 const FAM = {
   Conv: "conv", DWConv: "conv", SCDown: "conv", AConv: "conv", HGStem: "conv",
   C3k2: "ff", C2f: "ff", C2fCIB: "ff", ELAN1: "ff", RepNCSPELAN4: "ff", HGBlock: "ff", RepC3: "ff",
@@ -807,8 +816,8 @@ const UFAM = {
   conv: "conv", conv_transpose2d: "conv", convtranspose: "conv", linear: "conv", gemm: "conv",
   chunk: "structure", split: "structure", cat: "structure", concat: "structure", view: "structure", reshape: "structure",
   transpose: "structure", permute: "structure", flatten: "structure", contiguous: "structure", unsqueeze: "structure", squeeze: "structure",
-  clone: "structure", getitem: "structure", slice: "structure", interpolate: "structure", resize: "structure", pad: "structure",
-  layer_norm: "structure", layernormalization: "structure", batch_norm: "structure", cast: "structure", where: "structure", expand: "structure", gather: "structure", gatherelements: "structure",
+  clone: "structure", getitem: "structure", setitem: "structure", slice: "structure", interpolate: "structure", resize: "structure", pad: "structure",
+  layer_norm: "structure", layernormalization: "structure", batch_norm: "structure", cast: "structure", float: "structure", where: "structure", expand: "structure", gather: "structure", gatherelements: "structure",
   add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", relu: "ff", gelu: "ff", erf: "ff", exp: "ff", log: "ff", clip: "ff", clamp: "ff",
   max_pool2d: "router", maxpool: "router", avg_pool2d: "router", averagepool: "router", globalaveragepool: "router", adaptive_avg_pool2d: "router",
   reducemax: "router", reducesum: "router", topk: "router",
@@ -847,7 +856,7 @@ function unitLabel(u) {
   if (u.kind === "avg_pool2d") { const m = /\((\d+), (\d+)\)/.exec(u.rhs); return `avg_pool ${m ? m[1] + "×" + m[2] : ""}`; }
   if (u.kind === "adaptive_avg_pool2d") return "GlobalAvgPool";
   if (u.kind === "chunk") return "chunk(2)";
-  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", relu: "ReLU", gelu: "GELU", linear: "Linear", layer_norm: "LayerNorm", matmul: "@ matmul", multi_head_attention_forward: "MultiheadAttn", interpolate: "interpolate", getitem: "slice", grid_sampler: "grid_sample" })[u.kind] || u.kind;
+  return ({ add: "+ add", sub: "− sub", mul: "× mul", div: "÷ div", silu: "SiLU", relu: "ReLU", gelu: "GELU", linear: "Linear", layer_norm: "LayerNorm", matmul: "@ matmul", multi_head_attention_forward: "MultiheadAttn", interpolate: "interpolate", getitem: "slice", setitem: "slice=", float: "to float32", grid_sampler: "grid_sample" })[u.kind] || u.kind;
 }
 const dimsShort = s => {
   if (!s || !s.length) return "scalar";
@@ -1190,7 +1199,7 @@ function renderCode(scroll = true) {
 const CLS_UNITS = {};
 OPS[HEAD].units.forEach((u, k) => {
   if (u.kind === "sigmoid" && Array.isArray(u.out) && u.out[1] === NC) CLS_UNITS[k] = [0, 1, 2];
-  else if (u.kind === "conv" && u.ops.length === 1 && Array.isArray(u.out) && u.out[1] === NC) {
+  else if (u.kind === "conv" && u.ops[0] && !u.ops[0].path.endsWith(".conv") && Array.isArray(u.out) && u.out[1] === NC) {
     const li = [80, 40, 20].indexOf(u.out[2]);
     if (li >= 0) CLS_UNITS[k] = [li];
   }

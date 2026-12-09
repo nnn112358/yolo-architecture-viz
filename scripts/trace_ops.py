@@ -38,7 +38,7 @@ for m in model.modules():
 
 SKIP = {"__get__", "__set__", "dim", "size", "numel", "__len__", "__iter__", "__getitem__", "__format__", "__bool__", "__index__",
         "__hash__", "__eq__", "__ne__", "is_floating_point", "_has_compatible_shallow_copy_type", "device", "dtype", "shape",
-        "requires_grad", "is_contiguous", "__repr__", "__torch_function__", "__setstate__", "__reduce_ex__", "tolist", "item", "float"}
+        "requires_grad", "is_contiguous", "__repr__", "__torch_function__", "__setstate__", "__reduce_ex__", "tolist", "item"}
 
 def shp(v):
     if isinstance(v, torch.Tensor): return list(v.shape)
@@ -100,10 +100,17 @@ def resolve_path():
 class Rec(TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
-        out = func(*args, **kwargs)
         n = fname(func)
-        if n.split(".")[-1] in SKIP or not stack: return out
-        o = shp(out)
+        short = n.split(".")[-1]
+        # Skip no-op float() on float32 tensors, but record real dtype casts (e.g. int64 -> float32 in RT-DETR)
+        if short == "float" and args and isinstance(args[0], torch.Tensor) and args[0].dtype == torch.float32:
+            return func(*args, **kwargs)
+        out = func(*args, **kwargs)
+        if short in SKIP or not stack: return out
+        # Tensor.__setitem__ mutates args[0] in-place and returns None (e.g. Pose kpts_decode slice writes)
+        is_setitem = (short == "setitem" and len(args) >= 3 and isinstance(args[0], torch.Tensor))
+        eff_out = args[0] if is_setitem else out
+        o = shp(eff_out)
         if o is None: return out
         mod = stack[-1]
         path = resolve_path()
@@ -116,7 +123,7 @@ class Rec(TorchFunctionMode):
         enc_args = [enc(a) for a in args]
         enc_kw = {k: enc(v) for k, v in kwargs.items()}
         idx = len(ops)
-        outs = list(tensors(out))
+        outs = list(tensors(eff_out))
         saved_outs = [t.detach().clone() for t in outs]
         for k, t in enumerate(outs): producer[id(t)] = (idx, k if len(outs) > 1 else None); keep.append(t)
         fr = frames()
@@ -168,6 +175,12 @@ def var(L, u, k=None):
     return base if k is None else f"{base}_{k}"
 
 def lit(v):
+    if isinstance(v, slice):
+        s = "" if v.start is None else str(v.start)
+        e = "" if v.stop is None else str(v.stop)
+        st = "" if v.step is None else f":{v.step}"
+        return f"{s}:{e}{st}"
+    if v is Ellipsis: return "..."
     if isinstance(v, float): return f"{v:.4g}"
     if isinstance(v, tuple): return "(" + ", ".join(lit(x) for x in v) + ("," if len(v) == 1 else "") + ")"
     if isinstance(v, list): return "[" + ", ".join(lit(x) for x in v) + "]"
@@ -212,6 +225,10 @@ def conv_rhs(u, L):
 def rhs(u, L):
     if u["kind"] == "conv": return conv_rhs(u, L)
     o = u["ops"][0]; a = [fmt(x, L) for x in o["args"]]
+    if o["op"] == "Tensor.setitem" and len(a) >= 3:
+        return f"{a[0]}[{a[1].strip('()')}] = {a[2]}", "slice assign"
+    if o["op"] == "Tensor.getitem" and len(a) >= 2:
+        return f"{a[0]}[{a[1].strip('()')}]", ""
     if o["op"] == "F.batch_norm" and len(a) >= 2:
         bn = a[1].rsplit(".", 1)[0]
         ch = o["out"][1] if isinstance(o["out"], list) and len(o["out"]) > 1 else ""
