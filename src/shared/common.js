@@ -3,8 +3,35 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const fmt = n => n.toLocaleString("en-US");
 const fmtScore = v => v <= 0 ? "0.00" : v < 0.01 ? v.toFixed(4) : v.toFixed(2);
+const tup = a => !a ? "unknown" : a.length ? "(" + a.join(",") + ")" : "scalar";
 const canv = (attrs, w, h) => `<canvas ${attrs} style="width:${w}px;height:${h || w}px"></canvas>`;
 const BLANK_IMG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+function renderOnnxInspector(u) {
+  let d = "";
+  const attrEntries = Object.entries(u.attrs || {});
+  if (attrEntries.length) {
+    d += `<div class="sec">ONNX Attributes (${attrEntries.length})</div><div class="onnx-kv">`;
+    for (const [ak, av] of attrEntries) {
+      d += `<span><b>${esc(ak)}</b>${esc(Array.isArray(av) ? "[" + av.join(", ") + "]" : String(av))}</span>`;
+    }
+    d += `</div>`;
+  }
+  d += `<div class="sec">ONNX Inputs (${u.inputs.length}) &amp; Outputs (${u.outputs.length})</div><table class="ops">`;
+  for (const inp of u.inputs) {
+    const sh = inp.shape ? tup(inp.shape) : "unknown";
+    const initBadge = inp.init ? `<span class="onnx-init-tag">WEIGHT · ${fmt(inp.init.params)} params</span>` : "";
+    const stHtml = inp.init && inp.init.stats
+      ? `<div class="onnx-stats">min=${inp.init.stats.min} · max=${inp.init.stats.max} · mean=${inp.init.stats.mean} · std=${inp.init.stats.std}</div>`
+      : "";
+    d += `<tr><td class="fn">IN</td><td><div><b>${esc(inp.name)}</b>${initBadge}</div><div style="color:var(--muted)">${esc(inp.dtype)} ${esc(sh)}</div>${stHtml}</td></tr>`;
+  }
+  for (const out of u.outputs) {
+    const sh = out.shape ? tup(out.shape) : "unknown";
+    d += `<tr><td class="fn">OUT</td><td><div><b>${esc(out.name)}</b></div><div style="color:var(--muted)">${esc(out.dtype)} ${esc(sh)}</div></td></tr>`;
+  }
+  return d + `</table>`;
+}
 
 // カラーマップ（紺→青緑→琥珀→白）
 const STOPS = [[0, [8, 12, 24]], [0.3, [24, 70, 110]], [0.55, [60, 165, 180]], [0.8, [242, 165, 65]], [1, [255, 246, 220]]];

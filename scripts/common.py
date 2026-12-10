@@ -352,18 +352,32 @@ def _wshape(m):
     return ", ".join(parts)
 
 
+def conv_stage_code(out_var, in_var, mod_expr, mod, padding=0, groups=1, comment=""):
+    """Ultralytics Conv / DWConv のステージ代表コード文字列を生成する（BN 融合有無に自動追従）。"""
+    extra = []
+    if padding:
+        extra.append(f"padding={padding}")
+    if groups != 1:
+        extra.append(f"groups={groups}")
+    ex = (", " + ", ".join(extra)) if extra else ""
+    cmt = f"  # {comment}" if comment else ""
+    if hasattr(mod, "bn"):
+        return f"{out_var} = F.silu(F.batch_norm(F.conv2d({in_var}, {mod_expr}.conv.weight{ex}), {mod_expr}.bn)){cmt}"
+    bias = f", {mod_expr}.conv.bias" if mod.conv.bias is not None else ""
+    return f"{out_var} = F.silu(F.conv2d({in_var}, {mod_expr}.conv.weight{bias}{ex})){cmt}"
+
+
 def funcs_conv(mod, x_in, path, in_var="x"):
-    """Ultralytics Conv / DWConv を F.conv2d → F.batch_norm → F.silu の 3 関数に分解して実測する。"""
-    with torch.no_grad():
-        c = mod.conv
-        y0 = c(x_in)
-        y1 = mod.bn(y0)
-        y2 = mod.act(y1.clone())  # inplace=True で y1 を上書きしないよう clone()
+    """Ultralytics Conv / DWConv を PyTorch 関数ステップに分解して実測する（BN 融合時は F.conv2d → F.silu）。"""
+    c = mod.conv
+    has_bn = hasattr(mod, "bn")
     k = c.kernel_size[0]
     s = c.stride[0]
     p = c.padding[0]
     g = c.groups
     args = [in_var, f"{path}.conv.weight"]
+    if c.bias is not None:
+        args.append(f"{path}.conv.bias")
     if s != 1:
         args.append(f"stride={s}")
     if p != 0:
@@ -371,6 +385,34 @@ def funcs_conv(mod, x_in, path, in_var="x"):
     if g != 1:
         args.append(f"groups={g}")
     conv_kind = f"DWConv {k}×{k}" if g > 1 else f"Conv {k}×{k}"
+
+    if not has_bn:
+        with torch.no_grad():
+            y0 = c(x_in)
+            y1 = mod.act(y0.clone())  # inplace=True で y0 を上書きしないよう clone()
+        return [
+            dict(
+                op="F.conv2d", label=f"F.conv2d ({k}×{k}{' dw' if g > 1 else ''})", fam="conv",
+                path=f"{path}.conv", mod=repr(c), weights=_wshape(c),
+                inShape=list(x_in.shape), outShape=list(y0.shape), params=_mod_params(c),
+                code=f"y0 = F.conv2d({', '.join(args)})",
+                desc=f"{conv_kind} 畳み込み（推論用に学習時の BatchNorm を重み・バイアスへ融合済み）。SiLU 活性化前の出力。",
+                **_pack_fn_tensor(y0),
+            ),
+            dict(
+                op="F.silu", label="F.silu", fam="ff",
+                path=f"{path}.act", mod="SiLU()", weights="",
+                inShape=list(y0.shape), outShape=list(y1.shape), params=0,
+                code="y1 = F.silu(y0)  # y0 * torch.sigmoid(y0)",
+                desc="SiLU（Swish）活性化関数。負の領域を滑らかに 0 付近（最小 -0.278）へ押しつぶし、正の反応を通す。",
+                **_pack_fn_tensor(y1, same_as_stage=True),
+            ),
+        ]
+
+    with torch.no_grad():
+        y0 = c(x_in)
+        y1 = mod.bn(y0)
+        y2 = mod.act(y1.clone())  # inplace=True で y1 を上書きしないよう clone()
     return [
         dict(
             op="F.conv2d", label=f"F.conv2d ({k}×{k}{' dw' if g > 1 else ''})", fam="conv",

@@ -22,6 +22,14 @@ def _match_pt_fn(u, sid, funcs):
     op = u["onnxOp"]
     name = u["onnxName"]
     fops = [f["op"] for f in funcs]
+    if fops == ["F.conv2d", "F.silu"]:
+        if sid == "proto_fuse" and "/feat_fuse/" not in name:
+            return None
+        if op == "Conv":
+            return 0  # ONNX Conv は BN 融合済みで PyTorch F.conv2d と 1:1 一致
+        if op == "Mul" and "/act/" in name:
+            return 1  # Conv * Sigmoid = F.silu 出力と一致
+        return None
     if fops == ["F.conv2d", "F.batch_norm", "F.silu"]:
         if sid == "proto_fuse" and "/feat_fuse/" not in name:
             return None
@@ -221,25 +229,31 @@ if __name__ == "__main__":
             {"/*__DATA__*/": ddir / "data.json", "/*__OPS__*/": ddir / "ops.json", "/*__UNITVALS__*/": ddir / "units.json", "/*__ONNX_OPS__*/": ddir / "onnx_ops.json"},
         )
     HEAD_PAGES = [
-        ("yolov8", "yolov8n_detect_head_viz.html", "YOLOv8n Detect Head — 各中間層の可視化", DATA / "yolov8" / "detect_data.json"),
-        ("yolov8_seg", "yolov8n_segment_head_viz.html", "YOLOv8n-seg Segment Head — 各中間層の可視化", DATA / "yolov8_seg" / "segment_head_data.json"),
-        ("yolov8_pose", "yolov8n_pose_head_viz.html", "YOLOv8n-pose Pose Head — 各中間層の可視化", DATA / "yolov8_pose" / "pose_head_data.json"),
-        ("yolov9", "yolov9t_detect_head_viz.html", "YOLOv9t Detect Head — 各中間層の可視化", DATA / "yolov9" / "detect_data.json"),
-        ("yolov10", "yolov10n_detect_head_viz.html", "YOLOv10n v10Detect Head — 各中間層の可視化", DATA / "yolov10" / "detect_data.json"),
-        ("yolo11", "yolo11n_detect_head_viz.html", "YOLO11n Detect Head — 各中間層の可視化", DATA / "yolo11" / "detect_data.json"),
-        ("yolo11_seg", "yolo11n_segment_head_viz.html", "YOLO11n-seg Segment Head — 各中間層の可視化", DATA / "yolo11_seg" / "segment_head_data.json"),
-        ("yolo11_pose", "yolo11n_pose_head_viz.html", "YOLO11n-pose Pose Head — 各中間層の可視化", DATA / "yolo11_pose" / "pose_head_data.json"),
-        ("yolo12", "yolo12n_detect_head_viz.html", "YOLO12n Detect Head — 各中間層の可視化", DATA / "yolo12" / "detect_data.json"),
-        ("yolo26", "yolo26n_detect_head_viz.html", "YOLO26n Detect Head — 各中間層の可視化", DATA / "yolo26" / "detect_data.json"),
-        ("yolo26_seg", "yolo26n_segment_head_viz.html", "YOLO26n-seg Segment26 Head — 各中間層の可視化", DATA / "yolo26_seg" / "segment_head_data.json"),
-        ("yolo26_pose", "yolo26n_pose_head_viz.html", "YOLO26n-pose Pose26 Head — 各中間層の可視化", DATA / "yolo26_pose" / "pose_head_data.json"),
+        ("yolov8", "v8", "yolov8n_detect_head_viz.html", "YOLOv8n Detect Head — 各中間層の可視化", DATA / "yolov8" / "detect_data.json"),
+        ("yolov8_seg", "v8-seg", "yolov8n_segment_head_viz.html", "YOLOv8n-seg Segment Head — 各中間層の可視化", DATA / "yolov8_seg" / "segment_head_data.json"),
+        ("yolov8_pose", "v8-pose", "yolov8n_pose_head_viz.html", "YOLOv8n-pose Pose Head — 各中間層の可視化", DATA / "yolov8_pose" / "pose_head_data.json"),
+        ("yolov9", "v9", "yolov9t_detect_head_viz.html", "YOLOv9t Detect Head — 各中間層の可視化", DATA / "yolov9" / "detect_data.json"),
+        ("yolov10", "v10", "yolov10n_detect_head_viz.html", "YOLOv10n v10Detect Head — 各中間層の可視化", DATA / "yolov10" / "detect_data.json"),
+        ("yolo11", "11", "yolo11n_detect_head_viz.html", "YOLO11n Detect Head — 各中間層の可視化", DATA / "yolo11" / "detect_data.json"),
+        ("yolo11_seg", "11-seg", "yolo11n_segment_head_viz.html", "YOLO11n-seg Segment Head — 各中間層の可視化", DATA / "yolo11_seg" / "segment_head_data.json"),
+        ("yolo11_pose", "11-pose", "yolo11n_pose_head_viz.html", "YOLO11n-pose Pose Head — 各中間層の可視化", DATA / "yolo11_pose" / "pose_head_data.json"),
+        ("yolo12", "12", "yolo12n_detect_head_viz.html", "YOLO12n Detect Head — 各中間層の可視化", DATA / "yolo12" / "detect_data.json"),
+        ("yolo26", "26", "yolo26n_detect_head_viz.html", "YOLO26n Detect Head — 各中間層の可視化", DATA / "yolo26" / "detect_data.json"),
+        ("yolo26_seg", "26-seg", "yolo26n_segment_head_viz.html", "YOLO26n-seg Segment26 Head — 各中間層の可視化", DATA / "yolo26_seg" / "segment_head_data.json"),
+        ("yolo26_pose", "26-pose", "yolo26n_pose_head_viz.html", "YOLO26n-pose Pose26 Head — 各中間層の可視化", DATA / "yolo26_pose" / "pose_head_data.json"),
     ]
-    for model_id, out_name, title, dpath in HEAD_PAGES:
+    head_nav_json = json.dumps(
+        [{"key": mid, "label": lbl, "file": fname, "title": ttl.split(" — ")[0]} for mid, lbl, fname, ttl, dpath in HEAD_PAGES if dpath.exists()],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    HEAD_JS = ["state.js", "diagram.js", "views.js", "paint.js", "app.js"]
+    for model_id, _lbl, out_name, title, dpath in HEAD_PAGES:
         if dpath.exists():
             build_page(
                 out_name,
                 title,
                 "head",
-                ["app.js"],
-                {"/*__HEAD_DATA__*/": dpath, "/*__HEAD_ONNX__*/": build_head_onnx_json(model_id, dpath)},
+                HEAD_JS,
+                {"/*__HEAD_DATA__*/": dpath, "/*__HEAD_ONNX__*/": build_head_onnx_json(model_id, dpath), "/*__HEAD_NAV__*/": head_nav_json},
             )

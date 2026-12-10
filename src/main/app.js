@@ -4,7 +4,6 @@ const UVALS = /*__UNITVALS__*/;  // 層の途中の各演算の実際の出力�
 const ONNX_OPS = /*__ONNX_OPS__*/;
 let D = SAMPLE;
 
-const tup = s => !s ? "unknown" : s.length ? "(" + s.join(",") + ")" : "scalar";
 const shapeTxt = s => !s ? "unknown" : (Array.isArray(s[0]) ? s.map(tup).join(" ") : tup(s));
 const overlay = (canvas, heatSrc, alpha = 0.6, size = 640) => overlayImg(canvas, D.image, heatSrc, alpha, size);
 
@@ -737,29 +736,7 @@ function onnxUnitDetail(i, k) {
   const srcs = [...u.ext, ...u.srcs.map(j => us[j].lhs)];
   d += `<div class="formula">入力 ${srcs.map(esc).join(", ") || "（定数）"} → 出力 ${shapeTxt(u.out)}${u.params ? ` · ${fmt(u.params)} params` : ""}</div>`;
 
-  const attrEntries = Object.entries(u.attrs || {});
-  if (attrEntries.length) {
-    d += `<div class="sec">ONNX Attributes (${attrEntries.length})</div><div class="onnx-kv">`;
-    for (const [ak, av] of attrEntries) {
-      d += `<span><b>${esc(ak)}</b>${esc(Array.isArray(av) ? "[" + av.join(", ") + "]" : String(av))}</span>`;
-    }
-    d += `</div>`;
-  }
-
-  d += `<div class="sec">ONNX Inputs (${u.inputs.length}) &amp; Outputs (${u.outputs.length})</div><table class="ops">`;
-  for (const inp of u.inputs) {
-    const sh = inp.shape ? tup(inp.shape) : "unknown";
-    const initBadge = inp.init ? `<span class="onnx-init-tag">WEIGHT · ${fmt(inp.init.params)} params</span>` : "";
-    const st = inp.init && inp.init.stats
-      ? `<div class="onnx-stats">min=${inp.init.stats.min} · max=${inp.init.stats.max} · mean=${inp.init.stats.mean} · std=${inp.init.stats.std}</div>`
-      : "";
-    d += `<tr><td class="fn">IN</td><td><div><b>${esc(inp.name)}</b>${initBadge}</div><div style="color:var(--muted)">${esc(inp.dtype)} ${esc(sh)}</div>${st}</td></tr>`;
-  }
-  for (const out of u.outputs) {
-    const sh = out.shape ? tup(out.shape) : "unknown";
-    d += `<tr><td class="fn">OUT</td><td><div><b>${esc(out.name)}</b></div><div style="color:var(--muted)">${esc(out.dtype)} ${esc(sh)}</div></td></tr>`;
-  }
-  d += `</table>`;
+  d += renderOnnxInspector(u);
 
   const ptIdx = u.ptUnit;
   if (ptIdx !== null && ptIdx !== undefined && OPS[i].units[ptIdx]) {
@@ -1092,7 +1069,7 @@ $("expand-all").onclick = () => { for (let i = 0; i < N; i++) expanded.add(i); r
 $("collapse-all").onclick = () => { expanded.clear(); sel.unit = null; renderAllPanes(); };
 $("thumb-size").addEventListener("input", e => { thumbSize = +e.target.value; $("thumb-val").textContent = thumbSize + "px"; renderDiagram(); });
 addEventListener("keydown", e => {
-  if (e.target.closest("input,textarea,button,select")) return;
+  if (e.target.closest?.("input,textarea,button,select")) return;
   const i = sel.layer;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
