@@ -11,9 +11,8 @@ import numpy as np, torch, ultralytics
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from common import (
     MODELS, REPO_ROOT, conv_stage_code, decode_detections, funcs_conv, funcs_conv2d, funcs_dfl, funcs_direct_box, funcs_sigmoid,
-    jpg, load_model_and_sample, png_cam, png_gray, run_layers,
+    fuse_for_inference, jpg, load_model_and_sample, nparams, pack_stage, png_cam, png_gray, r4, run_layers, stats_of,
 )
-from ultralytics.nn.modules import block as blk
 
 DETECT_MODELS = [k for k, v in MODELS.items() if v.get("task", "detect") == "detect"]
 ap = argparse.ArgumentParser()
@@ -27,11 +26,7 @@ OUT = pathlib.Path(args.out) if args.out else (REPO_ROOT / cfg["data_dir"] / "de
 OUT.parent.mkdir(parents=True, exist_ok=True)
 
 model, img0, img, x, src_name = load_model_and_sample(cfg["weights"])
-if not args.no_fuse:
-    model = model.fuse(verbose=False)
-for m in model.modules():
-    if isinstance(m, blk.SPPF):
-        m.export = True
+model = fuse_for_inference(model, fuse=not args.no_fuse)
 names = model.names
 det = model.model[-1]
 head_idx = len(model.model) - 1
@@ -39,21 +34,6 @@ head_cls = type(det).__name__
 nc = int(det.nc)
 reg_max = int(getattr(det, "reg_max", 16))
 has_dw = isinstance(det.cv3[0][0], torch.nn.Sequential)
-
-
-def r4(v):
-    return float(f"{float(v):.4g}")
-
-
-def stats_of(a):
-    a = np.asarray(a, np.float32)
-    h, e = np.histogram(a, 24)
-    return dict(min=r4(a.min()), max=r4(a.max()), mean=r4(a.mean()), std=r4(a.std()),
-                hist=h.tolist(), range=[r4(e[0]), r4(e[-1])])
-
-
-def nparams(m):
-    return int(sum(p.numel() for p in m.parameters()))
 
 
 with torch.no_grad():
@@ -105,25 +85,6 @@ with torch.no_grad():
         box_raw_list.append(b2[0])
         cls_raw_list.append(c2[0])
         cls_sig_list.append(csig[0])
-
-        def pack_stage(sid, branch, title, op, path, code, desc, tensor, params, mean_mode="abs"):
-            a = tensor[0].numpy() if tensor.ndim == 4 else tensor.numpy()
-            C = a.shape[0]
-            std = a.reshape(C, -1).std(1)
-            top = np.argsort(-std)[:min(8, C)]
-            ch_pool = {str(int(c)): png_gray(a[int(c)], min(H, 80)) for c in top}
-            if mean_mode == "max_sqrt":
-                m_img = png_gray(a.max(0) ** 0.5, H)
-            elif mean_mode == "mean_raw":
-                m_img = png_gray(a.mean(0), H)
-            else:
-                m_img = png_gray(np.abs(a).mean(0), H)
-            return dict(
-                id=sid, branch=branch, title=title, op=op, path=path, code=code, desc=desc,
-                C=int(C), H=int(H), W=int(W), params=int(params),
-                mean=m_img, ch=[dict(idx=int(c)) for c in top], chPool=ch_pool,
-                stats=stats_of(a),
-            )
 
         stages = {
             "in": pack_stage(

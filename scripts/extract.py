@@ -9,7 +9,7 @@ import cv2, numpy as np, torch, ultralytics
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from common import (
-    MODELS, REPO_ROOT, _r4, b64, decode_detections, jpg, load_model_and_sample,
+    MODELS, REPO_ROOT, _r4, b64, decode_detections, decode_obb_detections, jpg, load_model_and_sample,
     png_cam, png_gray, run_layers, tensor_stats,
 )
 
@@ -39,7 +39,8 @@ OUT = pathlib.Path(args.out) if args.out else (REPO_ROOT / cfg["data_dir"] / "da
 OUT.parent.mkdir(parents=True, exist_ok=True)
 
 imgsz = cfg.get("imgsz", 640)
-model, img0, img, x, src_name = load_model_and_sample(cfg["weights"], imgsz=imgsz, loader=cfg.get("loader"))
+model, img0, img, x, src_name = load_model_and_sample(cfg["weights"], imgsz=imgsz, loader=cfg.get("loader"), in_ch=cfg.get("in_ch"))
+in_ch = int(x.shape[1])
 names = model.names if getattr(model, "names", None) else {0: "depth"}
 det = model.model[-1]
 task = cfg.get("task", "detect")
@@ -47,6 +48,7 @@ nc = int(getattr(det, "nc", len(names)))
 n_layers = len(model.model)
 head_idx = n_layers - 1
 attn_layer = cfg["attn_layer"]
+max_cam_classes = cfg.get("max_cam_classes")
 
 # 注意重み（C2PSA / PSA / A2C2f / AIFI がある場合のみ対象層から捕まえる）
 attn_store = {}
@@ -97,43 +99,93 @@ with torch.no_grad():
         ))
 
     levels, cands, boxes, class_order = [], [], [], []
-    seg_data = pose_data = cls_data = depth_data = sem_data = rtdetr_data = None
+    seg_data = pose_data = cls_data = depth_data = sem_data = rtdetr_data = obb_data = None
     out_shape = None
 
-    if task in ("detect", "seg", "pose"):
+    if task in ("detect", "seg", "pose", "obb"):
         feats = [ys[j] for j in det.f]
         for li, f in enumerate(feats):
             box = det.cv2[li](f)[0]; cls = det.cv3[li](f)[0]
             sc = cls.sigmoid(); mx, _ = sc.max(0)
-            levels.append(dict(
+            lv_entry = dict(
                 stride=int(det.stride[li]), H=f.shape[2], W=f.shape[3], C=f.shape[1],
                 heat=png_gray(mx.numpy() ** 0.5, f.shape[2]), maxscore=float(mx.max()),
                 _box=box, _sc=sc,
-            ))
+            )
+            if task == "obb":
+                ang = (det.cv4[li](f)[0, 0].sigmoid() - 0.25) * float(np.pi)
+                lv_entry["angleHeat"] = png_gray(ang.numpy(), f.shape[2])
+            levels.append(lv_entry)
         raw_out = model(x)
-        proto_t = raw_out[0][1] if isinstance(raw_out[0], tuple) and len(raw_out[0]) > 1 else None
-        pred, scores, cls_max, cands, boxes, class_order = decode_detections(raw_out, names, nc=nc, keep_extra=(task != "detect"))
+        if task == "obb":
+            pred, scores, angles, cls_max, cands, boxes, class_order = decode_obb_detections(raw_out, names, nc=nc)
+            out_shape = list(pred.shape)
+            obb_data = dict(angleStats=tensor_stats((angles * (180.0 / float(np.pi))).numpy()))
+        else:
+            proto_t = raw_out[0][1] if isinstance(raw_out[0], tuple) and len(raw_out[0]) > 1 else None
+            pred, scores, cls_max, cands, boxes, class_order = decode_detections(raw_out, names, nc=nc, keep_extra=(task != "detect"))
+            out_shape = list(pred.shape)
+            if task == "seg" and proto_t is not None:
+                proto_np = proto_t[0].numpy()
+                nm, PH, PW = proto_np.shape
+                for b in boxes:
+                    mc = np.asarray(b.pop("_extra"), np.float32)
+                    logits = np.tensordot(mc, proto_np, axes=([0], [0]))
+                    prob = 1.0 / (1.0 + np.exp(-np.clip(logits, -20, 20)))
+                    x1, y1, x2, y2 = [v * PW / imgsz for v in b["xyxy"]]
+                    yy, xx = np.ogrid[:PH, :PW]
+                    crop = (xx >= x1) & (xx <= x2) & (yy >= y1) & (yy <= y2)
+                    mask_u8 = ((prob > 0.5) & crop).astype(np.uint8) * 255
+                    b["mask"] = b64(cv2.imencode(".png", mask_u8)[1].tobytes(), "image/png")
+                    b["mc"] = [round(float(v), 3) for v in mc]
+                seg_data = dict(nm=nm, H=PH, W=PW, protos=[dict(idx=k, img=png_gray(proto_np[k], 64)) for k in range(nm)])
+            elif task == "pose":
+                nk_pts, nk_dim = int(det.kpt_shape[0]), int(det.kpt_shape[1])
+                for b in boxes:
+                    ex = np.asarray(b.pop("_extra"), np.float32).reshape(nk_pts, nk_dim)
+                    b["kpts"] = [[round(float(p[0]), 1), round(float(p[1]), 1), round(float(p[2]), 3)] for p in ex]
+                pose_data = dict(kptShape=[nk_pts, nk_dim], kptNames=COCO_KPTS[:nk_pts], skeleton=COCO_SKELETON)
+    elif task == "yoloe_seg":
+        feats = [ys[j] for j in det.f]
+        raw_out = model(x)
+        pred_t, proto_t = raw_out[0][0], raw_out[0][1]
+        raw_dict = raw_out[1]
+        pred, scores, cls_max, cands, boxes, class_order = decode_detections(raw_out, names, nc=nc, keep_extra=True)
         out_shape = list(pred.shape)
-        if task == "seg" and proto_t is not None:
-            proto_np = proto_t[0].numpy()
-            nm, PH, PW = proto_np.shape
-            for b in boxes:
-                mc = np.asarray(b.pop("_extra"), np.float32)
-                logits = np.tensordot(mc, proto_np, axes=([0], [0]))
-                prob = 1.0 / (1.0 + np.exp(-np.clip(logits, -20, 20)))
-                x1, y1, x2, y2 = [v * PW / imgsz for v in b["xyxy"]]
-                yy, xx = np.ogrid[:PH, :PW]
-                crop = (xx >= x1) & (xx <= x2) & (yy >= y1) & (yy <= y2)
-                mask_u8 = ((prob > 0.5) & crop).astype(np.uint8) * 255
-                b["mask"] = b64(cv2.imencode(".png", mask_u8)[1].tobytes(), "image/png")
-                b["mc"] = [round(float(v), 3) for v in mc]
-            seg_data = dict(nm=nm, H=PH, W=PW, protos=[dict(idx=k, img=png_gray(proto_np[k], 64)) for k in range(nm)])
-        elif task == "pose":
-            nk_pts, nk_dim = int(det.kpt_shape[0]), int(det.kpt_shape[1])
-            for b in boxes:
-                ex = np.asarray(b.pop("_extra"), np.float32).reshape(nk_pts, nk_dim)
-                b["kpts"] = [[round(float(p[0]), 1), round(float(p[1]), 1), round(float(p[2]), 3)] for p in ex]
-            pose_data = dict(kptShape=[nk_pts, nk_dim], kptNames=COCO_KPTS[:nk_pts], skeleton=COCO_SKELETON)
+        # Reconstruct full 8400 per-anchor max score map (handles both 8400 and filtered-index outputs)
+        tot_a = sum(f.shape[2] * f.shape[3] for f in feats)
+        sc_max_flat = torch.zeros(tot_a)
+        pred_sc_max = scores.max(0).values
+        idx_t = raw_dict.get("index")
+        if pred_sc_max.shape[0] == tot_a:
+            sc_max_flat = pred_sc_max
+        elif idx_t is not None and idx_t.dtype == torch.bool and int(idx_t.sum()) == pred_sc_max.shape[0]:
+            sc_max_flat[idx_t] = pred_sc_max
+        elif idx_t is not None and idx_t.shape[0] == pred_sc_max.shape[0]:
+            sc_max_flat[idx_t.long()] = pred_sc_max
+        cur_off = 0
+        for li, f in enumerate(feats):
+            H_f, W_f = f.shape[2], f.shape[3]
+            mx = sc_max_flat[cur_off:cur_off + H_f * W_f].view(H_f, W_f)
+            cur_off += H_f * W_f
+            levels.append(dict(
+                stride=int(det.stride[li]), H=H_f, W=W_f, C=f.shape[1],
+                heat=png_gray(mx.numpy() ** 0.5, H_f), maxscore=float(mx.max()),
+                _box=det.cv2[li](f)[0],
+            ))
+        proto_np = proto_t[0].numpy()
+        nm, PH, PW = proto_np.shape
+        for b in boxes:
+            mc = np.asarray(b.pop("_extra"), np.float32)
+            logits = np.tensordot(mc, proto_np, axes=([0], [0]))
+            prob = 1.0 / (1.0 + np.exp(-np.clip(logits, -20, 20)))
+            x1, y1, x2, y2 = [v * PW / imgsz for v in b["xyxy"]]
+            yy, xx = np.ogrid[:PH, :PW]
+            crop = (xx >= x1) & (xx <= x2) & (yy >= y1) & (yy <= y2)
+            mask_u8 = ((prob > 0.5) & crop).astype(np.uint8) * 255
+            b["mask"] = b64(cv2.imencode(".png", mask_u8)[1].tobytes(), "image/png")
+            b["mc"] = [round(float(v), 3) for v in mc]
+        seg_data = dict(nm=nm, H=PH, W=PW, protos=[dict(idx=k, img=png_gray(proto_np[k], 64)) for k in range(nm)])
     elif task == "classify":
         raw_out = model(x)
         probs = (raw_out[0] if isinstance(raw_out, tuple) else raw_out)[0]
@@ -258,16 +310,17 @@ def make_attn_xy(qname, cx, cy):
 dfl = None
 attn = None
 classes = {}
-reg_max = int(getattr(det, "reg_max", 16)) if task in ("detect", "seg", "pose") else 0
+reg_max = int(getattr(det, "reg_max", 16)) if task in ("detect", "seg", "pose", "obb", "yoloe_seg") else 0
 
-if task in ("detect", "seg", "pose"):
+if task in ("detect", "seg", "pose", "obb"):
     offs = [0]
     for l in levels:
         offs.append(offs[-1] + l["H"] * l["W"])
+    n_lv = len(levels)
 
     def make_dfl(cls_i):
         anchor = int(torch.argmax(scores[cls_i]))
-        lv = max(i for i in range(3) if anchor >= offs[i]); local = anchor - offs[lv]
+        lv = max(i for i in range(n_lv) if anchor >= offs[i]); local = anchor - offs[lv]
         L = levels[lv]; gy, gx = divmod(local, L["W"])
         if reg_max > 1:
             dist = L["_box"][:, gy, gx].view(4, reg_max).softmax(1)
@@ -291,6 +344,8 @@ if task in ("detect", "seg", "pose"):
             cy = (dfl_info["gy"] + 0.5) * dfl_info["stride"]
         return make_attn_xy(names[cls_i], cx, cy)
 
+    if max_cam_classes:
+        class_order = class_order[:max_cam_classes]
     best_cls = boxes[0]["cls"] if boxes else class_order[0]
     dfl = make_dfl(best_cls)
     attn = make_attn(best_cls, dfl)
@@ -304,12 +359,12 @@ if task in ("detect", "seg", "pose"):
         mask = all_probs[cid] > 0.25
         if mask.any():
             target = all_logits[cid][mask].sum()
-            used_lv = [f"P{li + 3}/{levels[li]['stride']}" for li in range(3) if mask[offs[li]:offs[li + 1]].any()]
+            used_lv = [f"P{li + 3}/{levels[li]['stride']}" for li in range(n_lv) if mask[offs[li]:offs[li + 1]].any()]
             target_info = f"確信度 0.25 以上の {int(mask.sum())} アンカー（{'・'.join(used_lv)}）のロジット合計から逆伝播"
         else:
             top_a = int(torch.argmax(all_logits[cid]))
             target = all_logits[cid, top_a]
-            lv_top = max(i for i in range(3) if top_a >= offs[i])
+            lv_top = max(i for i in range(n_lv) if top_a >= offs[i])
             sc_top = float(all_probs[cid, top_a].detach())
             sc_txt = f"{sc_top:.4f}" if 0 < sc_top < 0.01 else f"{sc_top:.3f}"
             target_info = f"最大反応アンカー（P{lv_top + 3}/{levels[lv_top]['stride']}, 確信度 {sc_txt}）のロジットから逆伝播"
@@ -334,6 +389,95 @@ if task in ("detect", "seg", "pose"):
 
     for l in levels:
         l.pop("_box"); l.pop("_sc")
+
+elif task == "yoloe_seg":
+    offs = [0]
+    for l in levels:
+        offs.append(offs[-1] + l["H"] * l["W"])
+    tot_a = offs[-1]
+    n_lv = len(levels)
+    idx_t = raw_dict.get("index")
+    class_order = class_order[:(max_cam_classes or 15)]
+
+    def _full_scores_for(cid):
+        s_vec = scores[cid]
+        if s_vec.shape[0] == tot_a:
+            return s_vec
+        full = torch.zeros(tot_a)
+        if idx_t is not None and idx_t.dtype == torch.bool and int(idx_t.sum()) == s_vec.shape[0]:
+            full[idx_t] = s_vec
+        elif idx_t is not None and idx_t.shape[0] == s_vec.shape[0]:
+            full[idx_t.long()] = s_vec
+        return full
+
+    def make_dfl_ye(cid):
+        full = _full_scores_for(cid)
+        anchor = int(torch.argmax(full))
+        lv = max(i for i in range(n_lv) if anchor >= offs[i]); local = anchor - offs[lv]
+        L = levels[lv]; gy, gx = divmod(local, L["W"])
+        if reg_max > 1:
+            dist = L["_box"][:, gy, gx].view(4, reg_max).softmax(1)
+            probs = [[round(float(p), 4) for p in r] for r in dist]
+            expect = [round(float((r * torch.arange(reg_max)).sum()), 3) for r in dist]
+        else:
+            probs = None
+            expect = [round(float(v), 3) for v in L["_box"][:, gy, gx]]
+        return dict(
+            level=lv, stride=L["stride"], gx=gx, gy=gy, anchor=anchor, cls=names[cid],
+            score=round(float(full[anchor]), 5), probs=probs, expect=expect,
+        )
+
+    def make_attn_ye(cid, dfl_info):
+        cls_boxes = [b for b in boxes if b["cls"] == cid]
+        if cls_boxes:
+            cx = (cls_boxes[0]["xyxy"][0] + cls_boxes[0]["xyxy"][2]) / 2
+            cy = (cls_boxes[0]["xyxy"][1] + cls_boxes[0]["xyxy"][3]) / 2
+        else:
+            cx = (dfl_info["gx"] + 0.5) * dfl_info["stride"]
+            cy = (dfl_info["gy"] + 0.5) * dfl_info["stride"]
+        return make_attn_xy(names[cid], cx, cy)
+
+    best_cls = boxes[0]["cls"] if boxes else class_order[0]
+    dfl = make_dfl_ye(best_cls)
+    attn = make_attn_ye(best_cls, dfl)
+
+    for rank, cid in enumerate(class_order):
+        xg = x.clone().requires_grad_(True)
+        gy_list = run_layers(model, xg, retain_grad=True)
+        ye_out = det([gy_list[j] for j in det.f])
+        ye_logits = ye_out[1]["scores"][0, cid]  # (K,)
+        ye_probs = ye_logits.sigmoid()
+        mask = ye_probs > 0.25
+        if mask.any():
+            target = ye_logits[mask].sum()
+            target_info = f"Prompt-Free 確信度 0.25 以上の {int(mask.sum())} アンカーのロジット合計から逆伝播"
+        else:
+            top_a = int(torch.argmax(ye_logits))
+            target = ye_logits[top_a]
+            sc_top = float(ye_probs[top_a].detach())
+            target_info = f"最大反応アンカー（確信度 {sc_top:.3f}）のロジットから逆伝播"
+        target.backward()
+        full_sc = _full_scores_for(cid)
+        cls_max_v = float(cls_max[cid])
+        scale_hi = max(cls_max_v, 1e-5)
+        cls_levels = []
+        for li, L in enumerate(levels):
+            sl = full_sc[offs[li]:offs[li + 1]].view(L["H"], L["W"])
+            cls_levels.append(dict(
+                stride=L["stride"], H=L["H"], W=L["W"], C=L["C"],
+                heat=png_cam(sl.numpy(), L["H"], hi=scale_hi),
+                maxscore=float(sl.max()),
+            ))
+        cls_dfl = make_dfl_ye(cid)
+        classes[str(cid)] = dict(
+            id=cid, name=names[cid], maxscore=round(cls_max_v, 5),
+            count=sum(1 for b in boxes if b["cls"] == cid),
+            method="hirescam", targetInfo=target_info,
+            layers=pack_cam_layers(gy_list, rank), levels=cls_levels, dfl=cls_dfl, attn=make_attn_ye(cid, cls_dfl),
+        )
+
+    for l in levels:
+        l.pop("_box")
 
 elif task == "classify":
     for rank, cid in enumerate(class_order):
@@ -423,7 +567,7 @@ elif task == "rtdetr":
         )
 
 meta = dict(
-    id=cfg["id"], title=cfg["title"], task=task, nc=nc, imgsz=imgsz, weights=cfg["weights"],
+    id=cfg["id"], title=cfg["title"], task=("seg" if task == "yoloe_seg" else task), nc=nc, imgsz=imgsz, inCh=in_ch, weights=cfg["weights"],
     n=n_layers, headIdx=head_idx, regMax=reg_max,
     attnLayer=attn_layer if A_attn is not None else None,
     canInfer=cfg["can_infer"],
@@ -431,6 +575,8 @@ meta = dict(
     names=cfg["names"], roles=cfg["roles"],
 )
 
+# 4585 クラス等では names を参照クラス＋検出クラスのみに絞らず、200 クラス超は classOrder+boxes のみでも十分だが
+# 601ch や 4585ch でも names dict 自体は 15〜70KB と軽量なのでそのまま格納（UI ピッカーは classOrder を基準に動作）
 data = dict(
     meta=meta, sample=True, source=src_name, orig=[img0.shape[1], img0.shape[0]],
     version=ultralytics.__version__, total_params=int(sum(p.numel() for p in model.parameters())),
@@ -443,6 +589,8 @@ if seg_data is not None:
     data["seg"] = seg_data
 if pose_data is not None:
     data["pose"] = pose_data
+if obb_data is not None:
+    data["obb"] = obb_data
 if cls_data is not None:
     data["cls"] = cls_data
 if depth_data is not None:

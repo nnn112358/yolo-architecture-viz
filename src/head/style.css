@@ -1,9 +1,8 @@
 /* Detect / Segment / Pose Head 専用ページ固有のスタイル */
 .link-pill { font: 600 10.5px var(--sans); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; text-decoration: none; white-space: nowrap; }
 .link-pill:hover { background: var(--hot); border-color: var(--rule); }
-.head-nav { flex: none; display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--surface); }
-.head-nav a { font: 600 10.5px var(--mono); color: var(--muted); text-decoration: none; padding: 2px 8px; height: 20px; display: inline-flex; align-items: center; white-space: nowrap; }
-.head-nav a + a { border-left: 1px solid var(--line); }
+.head-nav { flex: 0 1 auto; display: inline-flex; flex-wrap: wrap; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: var(--surface); }
+.head-nav a { font: 600 10px var(--mono); color: var(--muted); text-decoration: none; padding: 1px 6px; height: 19px; display: inline-flex; align-items: center; white-space: nowrap; border-radius: 5px; }
 .head-nav a:hover { background: var(--op); color: var(--fg); }
 .head-nav a.active { background: var(--fg); color: var(--bg); }
 .branch-sec { margin-bottom: 14px; }

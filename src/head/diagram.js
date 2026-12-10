@@ -4,9 +4,10 @@ let geo = null, zoom = 1;
 const FN_HEAD = 22, FN_H = 34, FN_GAP = 10, FN_PAD = 8;
 
 function nodeDims() {
-  const minW = IS_SEG || IS_POSE ? 182 : 204;
+  const nCol = D.branches ? D.branches.length : (IS_SEG ? 4 : IS_POSE || IS_OBB ? 3 : 2);
+  const minW = nCol >= 3 ? 182 : nCol === 1 ? 240 : 204;
   if (thumbSize <= 48) {
-    const pad = IS_SEG ? 142 : IS_POSE ? 136 : 150;
+    const pad = nCol >= 4 ? 142 : nCol === 3 ? 136 : nCol === 1 ? 184 : 150;
     return { nw: Math.max(minW, thumbSize + pad), nh: Math.max(54, thumbSize + 20), gapY: 16, stack: false };
   }
   return { nw: Math.max(minW, thumbSize + 26), nh: 22 + thumbSize + 22, gapY: 16, stack: true };
@@ -21,10 +22,13 @@ function stageBoxHeight(sid, nh) {
 
 function layout() {
   const { nw, nh, gapY } = nodeDims();
-  const colGap = IS_SEG ? 24 : IS_POSE ? 32 : 44, padX = 18, topY = 26;
   const branches = headBranches(curScale());
-  const colX = branches.map((_, c) => padX + c * (nw + colGap));
-  const totalW = colX[colX.length - 1] + nw + padX, midCx = totalW / 2;
+  const colGap = branches.length >= 4 ? 24 : branches.length === 3 ? 32 : 44, padX = 18, topY = 26;
+  const rawW = padX * 2 + branches.length * nw + Math.max(0, branches.length - 1) * colGap;
+  const totalW = Math.max(rawW, 340), midCx = totalW / 2;
+  const colX = branches.length === 1
+    ? [(totalW - nw) / 2]
+    : branches.map((_, c) => padX + c * (nw + colGap));
   const box = {}, inW = Math.max(nw, 224);
   const inCx = IS_SEG ? (colX[0] + colX[2] + nw) / 2 : midCx;
   box.in = { x: inCx - inW / 2, y: topY, w: inW, h: nh, cx: inCx };
@@ -94,7 +98,8 @@ function renderExpandedBox(sid, b, headerTitle, fns) {
 function renderCollapsedStageBox(sid, sc, b, fns, stack) {
   const st = sc.stages[sid], lit = selStage === sid && selFn === null ? " lit" : "";
   const tk = stageThumbKey(selScale, sid), src = stageMapSrc(selScale, sid);
-  const subTxt = `${st.C}ch · ${st.H}×${st.W}${st.params ? ` · ${fmt(st.params)}p` : ""}`;
+  const shapeTxt = st.isVec ? (st.H === 1 ? `${st.C}d` : `${st.H}×${st.W}`) : `${st.C}ch · ${st.H}×${st.W}`;
+  const subTxt = `${shapeTxt}${st.params ? ` · ${fmt(st.params)}p` : ""}`;
   const expHint = gran === "onnx" ? `ONNX 演算（${fns.length} 個）に展開` : `PyTorch 関数（${fns.length} 個）に展開`;
   let s = `<g class="node fam-${stageFam(sid)}${lit}" data-st="${sid}"><title>${esc(st.title)} (${esc(st.op)})${fns.length ? " — ダブルクリックで " + expHint : ""}</title>`;
   s += `<rect class="face" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6"/>`;
@@ -114,15 +119,31 @@ function renderCollapsedStageBox(sid, sc, b, fns, stack) {
 
 function renderCollapsedOutBox(ob, outFns, cd) {
   const fBoxes = filteredBoxes();
-  const outSub = IS_POSE
-    ? `(${OUT_SHAPE.join(", ")}) → 人物 ${D.boxes.length} 人 · 17 関節骨格`
-    : IS_SEG
-      ? `(${OUT_SHAPE.join(", ")}) + 32 masks → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`
-      : `(${OUT_SHAPE.join(", ")}) → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`;
-  let s = `<g class="node fam-output${selStage === "out" && selFn === null ? " lit" : ""}" data-st="out"><title>3 スケールの出力を結合して NMS${outFns.length ? " — ダブルクリックで ONNX 演算に展開" : ""}</title>`;
+  let outTitle = `3 スケール結合 → NMS${IS_POSE ? " & 骨格" : IS_SEG ? " & マスク合成" : IS_OBB ? " (回転矩形)" : ""}`;
+  let outSub;
+  if (D.headType === "classify" && D.cls) {
+    outTitle = "最終出力 · ImageNet Top-1";
+    outSub = `(${OUT_SHAPE.join(", ")}) → #${D.cls.top[0].id} ${esc(D.cls.top[0].name)} (${(D.cls.top[0].prob * 100).toFixed(1)}%)`;
+  } else if (D.headType === "depth" && D.depth) {
+    outTitle = "最終出力 · 単眼深度マップ";
+    outSub = `(${OUT_SHAPE.join(", ")}) → ${D.depth.min}〜${D.depth.max} m (中央値 ${D.depth.median})`;
+  } else if (D.headType === "sem" && D.sem) {
+    outTitle = `最終出力 · ${D.sem.nc}ch セマンティックマスク`;
+    outSub = `(${OUT_SHAPE.join(", ")}) → ${esc(D.sem.shares[0].name)} ${D.sem.shares[0].pct.toFixed(1)}% 他`;
+  } else if (D.headType === "rtdetr" && D.rtdetr) {
+    outTitle = `最終出力 · ${D.rtdetr.numQueries} クエリ直接検出 (NMSなし)`;
+    outSub = `(${OUT_SHAPE.join(", ")}) → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`;
+  } else if (IS_POSE) {
+    outSub = `(${OUT_SHAPE.join(", ")}) → 人物 ${D.boxes.length} 人 · 17 関節骨格`;
+  } else if (IS_SEG) {
+    outSub = `(${OUT_SHAPE.join(", ")}) + 32 masks → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`;
+  } else {
+    outSub = `(${OUT_SHAPE.join(", ")}) → ${cd ? `ch${cd.id} ${esc(cd.name)}: ${fBoxes.length}個` : `検出 ${D.boxes.length}個`}`;
+  }
+  let s = `<g class="node fam-output${selStage === "out" && selFn === null ? " lit" : ""}" data-st="out"><title>${esc(outTitle)}${outFns.length ? " — ダブルクリックで ONNX 演算に展開" : ""}</title>`;
   s += `<rect class="face" x="${ob.x}" y="${ob.y}" width="${ob.w}" height="${ob.h}" rx="7"/>`;
   if (outFns.length) s += `<text class="exp" data-exp-st="out" x="${ob.x + ob.w - 6}" y="${ob.y + 13}" text-anchor="end" title="ONNX 演算（${outFns.length} 個）に展開">⊞</text>`;
-  s += `<text class="label" x="${ob.cx}" y="${ob.y + 23}" text-anchor="middle">3 スケール結合 → NMS${IS_POSE ? " & 骨格" : IS_SEG ? " & マスク合成" : ""}</text>`;
+  s += `<text class="label" x="${ob.cx}" y="${ob.y + 23}" text-anchor="middle">${esc(outTitle)}</text>`;
   s += `<text class="sub-l" x="${ob.cx}" y="${ob.y + 41}" text-anchor="middle">${outSub}</text></g>`;
   return s;
 }
@@ -149,7 +170,7 @@ function renderDiagram() {
       s += `<path class="edge" d="M${G.box.in.cx},${G.box.in.y + G.box.in.h} L${G.box.in.cx},${splitY} L${first.cx},${splitY} L${first.cx},${first.y - 2}" marker-end="url(#ar)"/>`;
     }
     for (let k = 0; k < col.ids.length - 1; k++) s += line(G.box[col.ids[k]], G.box[col.ids[k + 1]]);
-    const dx = branches.length === 4 ? (ci - 1.5) * 44 : branches.length === 3 ? (ci - 1) * 56 : (ci === 0 ? -42 : 42);
+    const dx = branches.length === 1 ? 0 : branches.length === 4 ? (ci - 1.5) * 44 : branches.length === 3 ? (ci - 1) * 56 : (ci === 0 ? -42 : 42);
     const tx = G.box.out.cx + dx;
     s += `<path class="edge" d="M${last.cx},${last.y + last.h} L${last.cx},${G.box.out.y - 14} L${tx},${G.box.out.y - 14} L${tx},${G.box.out.y - 2}" marker-end="url(#ar)"/>`;
   });
@@ -163,7 +184,7 @@ function renderDiagram() {
 
   const outFns = fnListOf(selScale, "out");
   s += (expandedStages.has("out") && outFns.length)
-    ? renderExpandedBox("out", G.box.out, "3 スケール結合", outFns)
+    ? renderExpandedBox("out", G.box.out, IS_SPECIAL ? `${HEAD_NAME} 出力` : "3 スケール結合", outFns)
     : renderCollapsedOutBox(G.box.out, outFns, cd);
 
   const el = $("canvas");

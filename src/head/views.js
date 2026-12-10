@@ -1,5 +1,6 @@
 /* ================= 右ペイン: 詳細ビュー・一覧・3 スケール比較 ================= */
 function renderQuickBar() {
+  if (!D.classOrder || !D.classOrder.length) return "";
   if (!IS_POSE) return renderClassQuickBar(D, selCls);
   if (selCls !== null) {
     return `<div class="cls-quick"><span class="lbl">表示関節:</span>`
@@ -26,27 +27,73 @@ function renderFnStrip(sc, sid) {
   return `<div class="fn-strip"><span class="lbl">PyTorch 関数 (${fns.length}):</span>${chips}${expBtn}</div>`;
 }
 
-function renderFnOutputGrid(fd, histTitle) {
+function renderFnOutputGrid(fd, histTitle, isVec = false) {
   let d = `<div class="tensors">`;
   d += `<div class="tbox"><div class="t">${esc(fd.op)} 出力マップ</div>${canv(`data-fn-main="1"`, 136)}</div>`;
-  d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-fn-ov="1"`, 136)}</div>`;
+  if (!isVec) d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-fn-ov="1"`, 136)}</div>`;
   if (fd.stats) d += `<div class="tbox dfl">${histSVG(fd.stats, histTitle)}</div>`;
   (fd.ch || []).forEach((c, ci) => { d += `<div class="tbox"><div class="t">ch ${c.idx}</div>${canv(`data-fn-ch="${ci}"`, 84)}</div>`; });
   return d + `</div>`;
 }
 
-/* ---------- Segment / Pose 専用パネル ---------- */
-function segCoeffSVG(box) {
-  const mc = box.mc || [], W = 310, H = 92, mx = Math.max(0.5, ...mc.map(Math.abs)), mid = 48, bw = W / mc.length;
-  let s = `<line x1="0" y1="${mid}" x2="${W}" y2="${mid}" stroke="var(--rule)" stroke-width="1"/>`;
-  mc.forEach((v, k) => {
-    const h = Math.abs(v) / mx * 36, y = v >= 0 ? mid - h : mid, col = v >= 0 ? "var(--ff)" : "var(--router)";
-    s += `<rect x="${(k * bw + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, bw - 2).toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${col}" opacity="0.85"><title>P${k}: ${v >= 0 ? "+" : ""}${v.toFixed(3)}</title></rect>`;
-  });
-  s += `<text x="0" y="10">正の係数 (青) / 負の係数 (橙) · 最大 |c|=${mx.toFixed(2)}</text><text x="0" y="${H - 2}">P0</text><text x="${W}" y="${H - 2}" text-anchor="end">P31</text>`;
-  return `<div class="t">マスク係数 32ch（${esc(box.name)} ${box.conf.toFixed(2)}）</div><svg width="${W}" height="${H}">${s}</svg>`;
+/* ---------- Classify / Depth / Semantic / RT-DETR 専用パネル ---------- */
+function renderClassifyPanel() {
+  if (!D.cls) return "";
+  let d = `<div class="sec">ImageNet ${D.cls.nc} クラス予測 Top-${D.cls.top.length}（クリックでそのクラスの HiResCAM を各層で表示）</div><div class="prob-list">`;
+  const mxP = Math.max(0.01, D.cls.top[0].prob);
+  for (const t of D.cls.top) {
+    const w = Math.max(2, Math.round(t.prob / mxP * 100));
+    d += `<div class="prob-row${selCls === t.id ? " active" : ""}" data-pick-cls="${t.id}" title="クリックで #${t.id} ${esc(t.name)} の HiResCAM を表示"><span class="pn">#${t.id} ${esc(t.name)}</span><span class="pb"><i style="width:${w}%"></i></span><span class="pv">${(t.prob * 100).toFixed(1)}%</span></div>`;
+  }
+  return d + `</div><div class="formula">Softmax 後の上位確率。クラスをクリックすると、conv 層に対する寄与マップ（HiResCAM）を左図で確認できます。</div>`;
 }
 
+function renderDepthPanel() {
+  if (!D.depth) return "";
+  const dp = D.depth;
+  let d = `<div class="sec">単眼深度推定マップ (${OUT_SHAPE.join(", ")})（近距離が明るい逆深度 1/d と生深度 d）</div><div class="tensors">`;
+  d += `<div class="tbox"><div class="t">逆深度 1/d（近いほど明るい）</div>${canv(`data-depth-inv="1"`, 168)}</div>`;
+  d += `<div class="tbox"><div class="t">元画像 + 逆深度重ね合わせ</div>${canv(`data-depth-ov="1"`, 168)}</div>`;
+  d += `<div class="tbox"><div class="t">生深度 d（遠いほど明るい）</div>${canv(`data-depth-raw="1"`, 168)}</div>`;
+  d += `<div class="tbox dfl">${histSVG(dp.stats, "推定深度 d の分布", 168)}</div></div>`;
+  return d + `<div class="formula">min=${dp.min} · median=${dp.median} · mean=${dp.mean} · max=${dp.max} · std=${dp.std}（出力解像度 ${dp.H}×${dp.W}）</div>`;
+}
+
+function renderSemPanel(cd) {
+  if (!D.sem) return "";
+  let d = `<div class="sec">Cityscapes ${D.sem.nc} クラス セマンティックセグメンテーション（${D.sem.H}×${D.sem.W}）</div><div class="tensors">`;
+  d += `<div class="tbox"><div class="t">クラス色分けマスク</div>${canv(`data-sem-mask="1"`, 172)}</div>`;
+  d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-sem-ov="1"`, 172)}</div>`;
+  if (cd && cd.probImg) d += `<div class="tbox"><div class="t">ch${cd.id} ${esc(cd.name)} 確率マップ</div>${canv(`data-sem-prob="1"`, 172)}</div>`;
+  d += `</div><div class="sec">予測クラス面積割合（クリックでそのクラスの確率マップ &amp; HiResCAM を表示）</div><div class="prob-list">`;
+  const mxPct = Math.max(1, D.sem.shares[0].pct);
+  for (const sh of D.sem.shares) {
+    const w = sh.pct > 0 ? Math.max(2, Math.round(sh.pct / mxPct * 100)) : 0;
+    d += `<div class="prob-row${selCls === sh.id ? " active" : ""}" data-pick-cls="${sh.id}" title="クリックで ${esc(sh.name)} の HiResCAM を表示"><span class="sem-swatch" style="background:${sh.color}"></span><span class="pn">${sh.id}: ${esc(sh.name)}</span><span class="pb"><i style="width:${w}%;background:${sh.color}"></i></span><span class="pv">${sh.pct.toFixed(1)}%</span></div>`;
+  }
+  return d + `</div>`;
+}
+
+function renderRtdetrPanel() {
+  if (!D.rtdetr) return "";
+  const fCands = filteredCands(), fBoxes = filteredBoxes();
+  let d = renderQuickBar();
+  d += `<div class="sec">RT-DETR ${D.rtdetr.numQueries} オブジェクトクエリ直接検出（NMS 不要 · conf ≥ 0.35: ${fBoxes.length} 個 / conf ≥ 0.15: ${fCands.length} 個）</div><div class="tensors">`;
+  d += `<div class="tbox"><div class="t">クエリ候補 ${fCands.length} 個 (≥0.15)</div>${canv(`id="fig-cand"`, 172)}</div>`;
+  d += `<div class="tbox"><div class="t">検出結果 ${fBoxes.length} 個 (≥0.35, NMSなし)</div>${canv(`id="fig-final"`, 172)}</div>`;
+  d += `<div class="tbox dfl">${histSVG(D.rtdetr.scoreStats, "全 300 クエリの確信度分布", 168)}</div>`;
+  const listHtml = fBoxes.length
+    ? fBoxes.slice(0, 12).map(b => `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>ch${b.cls} ${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
+    : `<div class="formula">確信度 0.35 以上のクエリなし</div>`;
+  d += `<div class="det-list" style="flex:1;min-width:190px">${listHtml}</div></div>`;
+  d += `<div class="sec">上位オブジェクトクエリ（全 ${D.rtdetr.numQueries} クエリ中 Top-${D.rtdetr.topQueries.length}）</div><div class="prob-list">`;
+  for (const q of D.rtdetr.topQueries.slice(0, 10)) {
+    d += `<div class="prob-row${selCls === q.cls ? " active" : ""}" data-pick-cls="${q.cls}"><span class="pn">Q#${q.q} · ${esc(q.name)}</span><span class="pb"><i style="width:${Math.round(q.conf * 100)}%;background:${CLS_COLOR(q.name)}"></i></span><span class="pv">${q.conf.toFixed(3)}</span></div>`;
+  }
+  return d + `</div>`;
+}
+
+/* ---------- Segment / Pose 専用パネル ---------- */
 function renderSegSynthPanel() {
   if (!IS_SEG || !D.seg) return "";
   const fBoxes = filteredBoxes();
@@ -101,9 +148,10 @@ function onnxFnDetail(sc, sid, k) {
 
   const fd = (sid !== "out" && u.ptFn !== null && u.ptFn !== undefined) ? fnResolved(selScale, sid, u.ptFn) : null;
   if (fd) {
+    const isVec = Boolean(sc.stages[sid] && sc.stages[sid].isVec);
     d += `<div class="sec">対応する PyTorch 出力（${esc(fd.op)}）${tup(fd.outShape)}</div>`;
     d += `<div class="codeline">${hl(fd.code)}</div>`;
-    d += renderFnOutputGrid(fd, "値の分布（橙線 = 0）");
+    d += renderFnOutputGrid(fd, "値の分布（橙線 = 0）", isVec);
   }
   if (ops.length > 1) {
     d += `<div class="sec">${esc(title)} 内の全 ONNX 原始演算一覧（行クリックで切替）</div>`;
@@ -124,7 +172,7 @@ function fnDetail(sc, sid, k) {
   d += `<div class="codeline">${hl(fd.code)}</div>`;
   d += `<p class="desc">${esc(fd.desc)}</p>`;
   d += `<div class="sec">${esc(fd.op)} の実際の出力 ${tup(fd.outShape)}（クリックで他の関数ステップと比較）</div>`;
-  d += renderFnOutputGrid(fd, "この関数出力の値の分布（橙線 = 0）");
+  d += renderFnOutputGrid(fd, "この関数出力の値の分布（橙線 = 0）", Boolean(st.isVec));
   if (fns.length > 1) {
     d += `<div class="sec">${esc(st.title)} 内の全 PyTorch 関数ステップ比較（行クリックで切替）</div>`;
     d += `<table class="fn-tbl"><thead><tr><th>#</th><th>PyTorch 関数</th><th>入力 → 出力</th><th>params</th><th>min / mean / max (std)</th></tr></thead><tbody>`;
@@ -170,16 +218,33 @@ function renderClsLogitStage(sc, sid, cd, csc) {
   return d;
 }
 
+function renderAngStage(sc, st, cd, csc) {
+  let d = renderQuickBar();
+  d += `<div class="sec">${sc.name} · OBB 回転角 θ = (sigmoid(a2) − 0.25) × π (${sc.H}×${sc.W})${cd ? ` · ch ${cd.id}「${esc(cd.name)}」領域` : ""}</div><div class="tensors">`;
+  d += `<div class="tbox"><div class="t">${cd ? `ch ${cd.id} 角度 θ マップ` : "予測角度 θ マップ ([-45°, +135°])"}</div>${canv(`data-st-main="1"`, 144)}</div>`;
+  d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-st-ov="1"`, 144)}</div>`;
+  if (D.obb && D.obb.angleStats) d += `<div class="tbox dfl">${histSVG(D.obb.angleStats, "全 8400 アンカーの予測角度 θ (°) 分布")}</div>`;
+  else d += `<div class="tbox dfl">${histSVG(st.stats, "角度 θ (rad) の分布")}</div>`;
+  d += `</div><div class="formula">各アンカーが出力する 1ch ロジット a2 を <code>(sigmoid(a2) - 0.25) * π</code> で [-π/4, 3π/4]（-45°〜+135°）の回転角へ写像し、箱 (cx, cy, w, h) に結合して回転矩形 (xywhr) を作ります。</div>`;
+  return d;
+}
+
 function renderCamStage(sc, sid, cd, csc) {
-  const camObj = csc.cams[sid];
+  const camObj = csc.cams && csc.cams[sid];
   const isBox = sid.startsWith("cv2"), isProto = sid.startsWith("proto_");
   const isMask = IS_SEG && sid.startsWith("cv4"), isKpt = IS_POSE && (sid.startsWith("cv4") || sid === "in");
+  const isAng = IS_OBB && sid.startsWith("cv4");
   let d = renderQuickBar();
   if (sid === "cv2_2") d += cv2NoteHtml();
   if (IS_POSE && sid === "cv4_2") d += `<div class="note">51 チャンネルの内訳: 関節 <code>k</code>（0〜16）に対し <code>ch 3k</code>=dx、<code>ch 3k+1</code>=dy、<code>ch 3k+2</code>=可視性ロジット。現在選択中「${cd.id}:${esc(cd.name)}」は <code>ch ${cd.id * 3}–${cd.id * 3 + 2}</code> です。</div>`;
 
   const subj = IS_POSE ? (isKpt ? `関節 ${cd.id}「${esc(cd.name)}」` : "person（人物）") : `ch ${cd.id}「${esc(cd.name)}」`;
-  const methodLbl = isBox ? "cv2 内 Box 勾配寄与" : isProto ? "ProtoNet 内マスク合成 HiResCAM" : isMask ? "cv4 内マスク係数勾配寄与" : isKpt ? "cv4 内 キーポイント HiResCAM" : "cv3 内 HiResCAM";
+  const methodLbl = isBox ? "cv2 内 Box 勾配寄与"
+    : isProto ? "ProtoNet 内マスク合成 HiResCAM"
+    : isMask ? "cv4 内マスク係数勾配寄与"
+    : isAng ? "cv4 内 Angle 勾配寄与"
+    : isKpt ? "cv4 内 キーポイント HiResCAM"
+    : IS_SPECIAL ? `${HEAD_NAME} 内 HiResCAM` : "cv3 内 HiResCAM";
   d += `<div class="sec">${isProto ? "P3 共有" : sc.name} · ${subj}に対する寄与（${methodLbl}）</div>`;
   if (camObj && camObj.cam) {
     d += `<div class="tensors"><div class="tbox"><div class="t">${subj} 寄与マップ</div>${canv(`data-st-main="1"`, 144)}</div>`;
@@ -197,8 +262,8 @@ function renderCamStage(sc, sid, cd, csc) {
     });
     d += `</div>`;
     if (noImg.length) d += `<div class="ch-list"><span class="formula" style="align-self:center">寄与上位チャンネル:</span>${noImg.map(t => `<span class="ch-tag">${esc(t)}</span>`).join("")}</div>`;
-    const infoTxt = isBox ? csc.boxInfo : isProto ? csc.protoInfo : isMask ? csc.maskInfo : isKpt ? csc.kptInfo : csc.targetInfo;
-    d += `<div class="formula">${esc(infoTxt)}。</div>`;
+    const infoTxt = isBox ? csc.boxInfo : isProto ? csc.protoInfo : isMask ? csc.maskInfo : isAng ? csc.angInfo : isKpt ? csc.kptInfo : csc.targetInfo;
+    if (infoTxt) d += `<div class="formula">${esc(infoTxt)}。</div>`;
   } else d += `<div class="note">この層からの寄与は 0 でした。</div>`;
   if (IS_SEG && (sid === "proto_cv3" || sid === "cv4_2")) d += renderSegSynthPanel();
   return d;
@@ -218,8 +283,9 @@ function renderDflStage(sc, st, cd, csc) {
 
 function renderDefaultStage(sc, sid, st) {
   if (IS_SEG && sid === "proto_cv3") return renderQuickBar() + renderSegSynthPanel();
+  const cd = clsData();
   let d = "";
-  if (sid === "cv3_2" || sid === "sig") d += renderQuickBar();
+  if (sid === "cv3_2" || sid === "sig" || IS_SPECIAL) d += renderQuickBar();
   if (sid === "cv2_2") d += cv2NoteHtml();
   if (IS_POSE && sid === "cv4_2") {
     d += renderQuickBar();
@@ -228,57 +294,102 @@ function renderDefaultStage(sc, sid, st) {
     d += renderQuickBar();
   }
   const mainLabel = sid === "sig"
-    ? (IS_POSE ? "person 確信度 (1ch)" : "80ch 最大確信度")
+    ? (IS_POSE ? "person 確信度 (1ch)" : `${NC || 80}ch 最大確信度`)
     : sid === "cv3_2"
-      ? (IS_POSE ? "person 生ロジット (1ch)" : "80ch 平均ロジット")
-      : `全 ${st.C}ch の |値| 平均`;
-  d += `<div class="sec">${sid.startsWith("proto_") ? "P3 共有" : sc.name} · ${esc(st.title)} の実際の出力 (1,${st.C},${st.H},${st.W})</div><div class="tensors">`;
-  d += `<div class="tbox"><div class="t">${mainLabel}</div>${canv(`data-st-main="1"`, 136)}</div>`;
-  d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-st-ov="1"`, 136)}</div>`;
+      ? (IS_POSE ? "person 生ロジット (1ch)" : `${NC || 80}ch 平均ロジット`)
+      : st.isVec
+        ? (st.H === 1 ? `出力ベクトル (${st.C} 次元)` : `クエリ行列 (${st.H}×${st.W})`)
+        : `全 ${st.C}ch の |値| 平均`;
+  const shapeLabel = st.isVec ? (st.H === 1 ? `(1,${st.C})` : `(1,${st.H},${st.W})`) : `(1,${st.C},${st.H},${st.W})`;
+  d += `<div class="sec">${sid.startsWith("proto_") ? "P3 共有" : sc.name} · ${esc(st.title)} の実際の出力 ${shapeLabel}</div><div class="tensors">`;
+  d += `<div class="tbox"><div class="t">${mainLabel}</div>${canv(`data-st-main="1"`, st.isVec ? 168 : 136)}</div>`;
+  if (!st.isVec) d += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-st-ov="1"`, 136)}</div>`;
   d += `<div class="tbox dfl">${histSVG(st.stats)}</div>`;
-  st.ch.forEach((c, k) => {
+  (st.ch || []).forEach((c, k) => {
     const chLbl = IS_POSE && sid === "cv4_2" ? `ch ${c.idx} (${PICK_NAMES[Math.floor(c.idx / 3)]} ${["dx", "dy", "vis"][c.idx % 3]})` : `ch ${c.idx}`;
     d += `<div class="tbox"><div class="t">${esc(chLbl)}</div>${canv(`data-ch="${k}"`, 84)}</div>`;
   });
-  d += `</div><div class="formula">標準偏差が大きい上位 ${st.ch.length} チャンネルを表示。明るいほど値が大きい。</div>`;
+  d += `</div>`;
+  if (st.ch && st.ch.length) d += `<div class="formula">標準偏差が大きい上位 ${st.ch.length} チャンネルを表示。明るいほど値が大きい。</div>`;
   if (IS_SEG && sid === "cv4_2") d += renderSegSynthPanel();
+  if (D.headType === "classify" && sid === "softmax") d += renderClassifyPanel();
+  if (D.headType === "depth" && sid === "head_out") d += renderDepthPanel();
+  if (D.headType === "sem" && sid === "softmax") d += renderSemPanel(cd);
   return d;
 }
 
 function stageDetail(sc, sid) {
   const st = sc.stages[sid], cd = clsData(), csc = cd ? cd.scales[selScale] : null;
+  const shapeLabel = st.isVec ? (st.H === 1 ? `(1,${st.C})` : `(1,${st.H},${st.W})`) : `(1,${st.C},${st.H},${st.W})`;
   let d = `<div class="hdr fam-${stageFam(sid)}"><span class="badge">${sc.name} · ${esc(st.title)}</span><span class="spec">${esc(st.op)}</span></div>`;
-  d += `<div class="formula">モジュール: ${esc(st.path)} · 出力 (1,${st.C},${st.H},${st.W})${st.params ? ` · ${fmt(st.params)} params` : ""}</div>`;
+  d += `<div class="formula">モジュール: ${esc(st.path)} · 出力 ${shapeLabel}${st.params ? ` · ${fmt(st.params)} params` : ""}</div>`;
   d += `<div class="codeline">${hl(st.code)}</div>`;
   d += `<p class="desc">${esc(st.desc)}</p>`;
   d += renderFnStrip(sc, sid);
 
   if (IS_POSE && sid === "kpt") return d + renderKptStage(sc, st, cd, csc);
+  if (IS_OBB && sid === "ang") return d + renderAngStage(sc, st, cd, csc);
   if ((sid === "cv3_2" || sid === "sig") && !IS_POSE && cd) return d + renderClsLogitStage(sc, sid, cd, csc);
+  if (D.headType === "sem" && (sid === "cls_1" || sid === "softmax") && cd) {
+    let sd = renderQuickBar();
+    sd += `<div class="sec">クラス ch ${cd.id}「${esc(cd.name)}」の${sid === "softmax" ? "確率マップ（softmax 後）" : "生ロジット（softmax 前）"} · ${sc.H}×${sc.W}</div><div class="tensors">`;
+    sd += `<div class="tbox"><div class="t">ch ${cd.id} ${esc(cd.name)}</div>${canv(`data-st-main="1"`, 152)}</div>`;
+    sd += `<div class="tbox"><div class="t">元画像に重ねた図</div>${canv(`data-st-ov="1"`, 152)}</div></div>`;
+    return d + sd + renderSemPanel(cd);
+  }
   if (cd && CAM_STAGES.has(sid)) return d + renderCamStage(sc, sid, cd, csc);
   if (sid === "dfl") return d + renderDflStage(sc, st, cd, csc);
   return d + renderDefaultStage(sc, sid, st);
 }
 
 function outDetail() {
-  const cd = clsData(), fCands = filteredCands(), fBoxes = filteredBoxes(), f = dflEntryFor("out");
-  let d = `<div class="hdr fam-output"><span class="badge">${HEAD_NAME} 最終出力 &amp; NMS</span><span class="spec">(${OUT_SHAPE.join(", ")})</span></div>`;
+  const cd = clsData();
+  if (D.headType === "classify" && D.cls) {
+    let d = `<div class="hdr fam-output"><span class="badge">${HEAD_NAME} 最終出力</span><span class="spec">(${OUT_SHAPE.join(", ")})</span></div>`;
+    d += `<div class="formula">${HEAD_NAME} 全体パラメータ: ${fmt(D.detectParams)} · ONNX ${HEAD_ONNX.total} ops (${esc(HEAD_ONNX.file)}) · ImageNet ${D.cls.nc} クラス分類</div>`;
+    d += renderFnStrip(curScale(), "out");
+    return d + renderClassifyPanel();
+  }
+  if (D.headType === "depth" && D.depth) {
+    let d = `<div class="hdr fam-output"><span class="badge">${HEAD_NAME} 最終出力</span><span class="spec">(${OUT_SHAPE.join(", ")})</span></div>`;
+    d += `<div class="formula">${HEAD_NAME} 全体パラメータ: ${fmt(D.detectParams)} · ONNX ${HEAD_ONNX.total} ops (${esc(HEAD_ONNX.file)}) · 単眼深度推定 (FPN 融合 + ConvTranspose ↑2)</div>`;
+    d += renderFnStrip(curScale(), "out");
+    return d + renderDepthPanel();
+  }
+  if (D.headType === "sem" && D.sem) {
+    let d = `<div class="hdr fam-output"><span class="badge">${HEAD_NAME} 最終出力</span><span class="spec">(${OUT_SHAPE.join(", ")})</span></div>`;
+    d += `<div class="formula">${HEAD_NAME} 全体パラメータ: ${fmt(D.detectParams)} · ONNX ${HEAD_ONNX.total} ops (${esc(HEAD_ONNX.file)}) · Cityscapes ${D.sem.nc} クラス</div>`;
+    d += renderFnStrip(curScale(), "out");
+    return d + renderSemPanel(cd);
+  }
+  if (D.headType === "rtdetr" && D.rtdetr) {
+    let d = `<div class="hdr fam-output"><span class="badge">${HEAD_NAME} 最終出力 (NMS 不要)</span><span class="spec">(${OUT_SHAPE.join(", ")})</span></div>`;
+    d += `<div class="formula">${HEAD_NAME} 全体パラメータ: ${fmt(D.detectParams)} · ONNX ${HEAD_ONNX.total} ops (${esc(HEAD_ONNX.file)}) · 6層 Deformable Transformer Decoder (${D.rtdetr.numQueries} queries)</div>`;
+    d += renderFnStrip(curScale(), "out");
+    return d + renderRtdetrPanel();
+  }
+
+  const fCands = filteredCands(), fBoxes = filteredBoxes(), f = dflEntryFor("out");
+  let d = `<div class="hdr fam-output"><span class="badge">${HEAD_NAME} 最終出力 &amp; ${IS_OBB ? "回転 NMS" : "NMS"}</span><span class="spec">(${OUT_SHAPE.join(", ")})</span></div>`;
   d += `<div class="formula">${HEAD_NAME} 全体パラメータ: ${fmt(D.detectParams)} · ONNX ${HEAD_ONNX.total} ops (${esc(HEAD_ONNX.file)}) · P3 (6400) + P4 (1600) + P5 (400) = 8400 アンカー</div>`;
   d += renderFnStrip(curScale(), "out");
   d += renderQuickBar();
-  d += `<div class="sec">${IS_POSE ? "person 確信度（解像度ごと）" : (cd ? `ch ${cd.id}「${esc(cd.name)}」の確信度（3 スケール共通基準）` : "全 80 クラスの最大確信度（解像度ごと）")}</div><div class="tensors">`;
+  d += `<div class="sec">${IS_POSE ? "person 確信度（解像度ごと）" : (cd ? `ch ${cd.id}「${esc(cd.name)}」の確信度（3 スケール共通基準）` : `全 ${NC || 80} クラスの最大確信度（解像度ごと）`)}</div><div class="tensors">`;
   D.scales.forEach((sc, s) => { d += `<div class="tbox"><div class="t">${sc.name} · ${sc.H}×${sc.W} · 最大 ${fmtScore(cd ? cd.scales[s].maxscore : sc.maxscore)}</div>${canv(`data-out-lv="${s}"`, 148)}</div>`; });
-  d += `</div><div class="sec">NMS${!IS_POSE && cd ? `（ch ${cd.id}: ${esc(cd.name)}）` : ""}: 候補 ${fCands.length} 個 → 最終検出 ${fBoxes.length} 個${IS_POSE ? "（+ 17 関節骨格）" : IS_SEG ? "（+ マスク）" : ""}</div><div class="tensors">`;
-  d += `<div class="tbox"><div class="t">候補 ${fCands.length} 個</div>${canv(`id="fig-cand"`, 172)}</div><div class="tbox"><div class="t">NMS 後 ${fBoxes.length} 個</div>${canv(`id="fig-final"`, 172)}</div>`;
+  d += `</div><div class="sec">${IS_OBB ? "回転 NMS" : "NMS"}${!IS_POSE && cd ? `（ch ${cd.id}: ${esc(cd.name)}）` : ""}: 候補 ${fCands.length} 個 → 最終検出 ${fBoxes.length} 個${IS_POSE ? "（+ 17 関節骨格）" : IS_SEG ? "（+ マスク）" : IS_OBB ? "（回転矩形）" : ""}</div><div class="tensors">`;
+  d += `<div class="tbox"><div class="t">候補 ${fCands.length} 個</div>${canv(`id="fig-cand"`, 172)}</div><div class="tbox"><div class="t">${IS_OBB ? "回転 NMS 後" : "NMS 後"} ${fBoxes.length} 個</div>${canv(`id="fig-final"`, 172)}</div>`;
   const listHtml = fBoxes.length
     ? fBoxes.slice(0, 12).map((b, bi) => IS_POSE
       ? `<div class="det-item${selInst === bi ? " active" : ""}" data-inst="${bi}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>Person #${bi + 1} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">${(b.kpts || []).filter(k => k[2] >= 0.25).length}/17点 [${b.xyxy.map(Math.round).join(", ")}]</span></div>`
-      : `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>ch${b.cls} ${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
+      : `<div class="det-item${selCls === b.cls ? " active" : ""}" data-pick-cls="${b.cls}"><span class="det-dot" style="background:${CLS_COLOR(b.name)}"></span>ch${b.cls} ${esc(b.name)} <b>${b.conf.toFixed(3)}</b><span style="color:var(--muted)">${b.angleDeg !== undefined ? `${b.angleDeg}° ` : ""}[${b.xyxy.map(Math.round).join(", ")}]</span></div>`).join("")
     : `<div class="formula">${cd ? `ch ${cd.id}「${esc(cd.name)}」は確信度 0.25 以上の検出なし（最大 ${fmtScore(cd.maxscore)}）` : "検出なし"}</div>`;
   d += `<div class="det-list" style="flex:1;min-width:190px">${listHtml}</div></div>`;
+  if (IS_OBB && D.obb) {
+    d += `<div class="sec">OBB 回転角 θ の予測分布（cv4 枝 · [-45°, +135°]）</div><div class="tensors"><div class="tbox dfl">${histSVG(D.obb.angleStats, "予測角度 θ (°) の分布", 172)}</div></div>`;
+  }
   if (IS_SEG) d += renderSegSynthPanel();
   if (IS_POSE) d += renderPosePersonPanel();
-  d += dflBoxSection(f, `${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3}/${f.stride} マス (${f.gx}, ${f.gy})`, 172);
+  if (f) d += dflBoxSection(f, `${esc(f.cls)} · 確信度 ${fmtScore(f.score)} · P${f.level + 3}/${f.stride} マス (${f.gx}, ${f.gy})`, 172);
   return d;
 }
 
@@ -327,17 +438,22 @@ function renderValues() {
   if (mode === "matrix") return renderMatrix(body);
 
   const sc = curScale(), cd = clsData(), fBoxes = filteredBoxes(), isOut = selStage === "out";
+  const isVecStage = !isOut && Boolean(sc.stages[selStage]?.isVec);
   const cardTitle = cd
     ? (IS_POSE ? `入力 · 関節 ${cd.id}:${esc(cd.name)}（検出 ${cd.count}/${D.boxes.length}人）` : `入力 · ch${cd.id} ${esc(cd.name)}（${fBoxes.length ? fBoxes.length + "個" : fmtScore(cd.maxscore)}）`)
-    : `入力画像 + 検出結果${IS_POSE ? "（骨格）" : IS_SEG ? "（マスク）" : ""}`;
-  const branchInfo = IS_SEG
-    ? `Box ${fmt(sc.boxParams)}p / Cls ${fmt(sc.clsParams)}p / Mask ${fmt(sc.maskParams)}p / Proto ${fmt(sc.protoParams)}p`
-    : IS_POSE
-      ? `Box ${fmt(sc.boxParams)}p / Cls ${fmt(sc.clsParams)}p / Pose ${fmt(sc.kptParams)}p`
-      : `Box 枝 ${fmt(sc.boxParams)}p / Class 枝 ${fmt(sc.clsParams)}p`;
+    : `入力画像${D.boxes.length ? ` + 検出結果${IS_POSE ? "（骨格）" : IS_SEG ? "（マスク）" : IS_OBB ? "（回転矩形）" : ""}` : ""}`;
+  const branchInfo = IS_SPECIAL
+    ? `${HEAD_NAME} · ${fmt(D.detectParams)}p · ONNX ${HEAD_ONNX.total} ops`
+    : IS_SEG
+      ? `Box ${fmt(sc.boxParams)}p / Cls ${fmt(sc.clsParams)}p / Mask ${fmt(sc.maskParams)}p / Proto ${fmt(sc.protoParams)}p`
+      : IS_POSE
+        ? `Box ${fmt(sc.boxParams)}p / Cls ${fmt(sc.clsParams)}p / Pose ${fmt(sc.kptParams)}p`
+        : IS_OBB
+          ? `Box ${fmt(sc.boxParams)}p / Cls ${fmt(sc.clsParams)}p / Angle ${fmt(sc.angParams)}p`
+          : `Box 枝 ${fmt(sc.boxParams)}p / Class 枝 ${fmt(sc.clsParams)}p`;
   const card = `<div class="input-card"><div class="card-head"><span class="card-title">${cardTitle}</span><span class="card-shape">${sc.name}</span></div>
-    <canvas id="in-canvas" width="640" height="640"></canvas>
-    <div class="mini-row"><button type="button" class="mini${showHeat && !isOut ? "" : " active"}" data-heat="0">入力と検出</button>${!isOut ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">${selFn !== null ? "この関数の反応を重ねる" : "この層の反応を重ねる"}</button>` : ""}</div>
+    <canvas id="in-canvas" width="${IMGSZ}" height="${IMGSZ}"></canvas>
+    <div class="mini-row"><button type="button" class="mini${showHeat && !isOut && !isVecStage ? "" : " active"}" data-heat="0">入力${D.boxes.length ? "と検出" : "画像"}</button>${!isOut && !isVecStage ? `<button type="button" class="mini${showHeat ? " active" : ""}" data-heat="1">${selFn !== null ? "この関数の反応を重ねる" : "この層の反応を重ねる"}</button>` : ""}</div>
     <div class="tip">${esc(D.source)} · 元 ${D.orig[0]}×${D.orig[1]}<br>${sc.name} (${sc.H}×${sc.W} · ${sc.role})<br>${branchInfo}</div></div>`;
 
   let detailHtml;

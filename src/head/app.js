@@ -4,12 +4,30 @@ function badge() {
   if (cd) {
     $("det-badge").textContent = IS_POSE
       ? `関節: ${cd.id}:${cd.name} (${cd.count}/${D.boxes.length}人 · 最大 ${fmtScore(cd.maxscore)})`
-      : `表示: ch${cd.id} ${cd.name}` + (cd.count ? ` ×${cd.count}` : ` (${fmtScore(cd.maxscore)})`);
+      : D.headType === "sem" && cd.pct !== undefined
+        ? `表示: ${cd.id}:${cd.name} (${cd.pct.toFixed(1)}% · 最大 ${fmtScore(cd.maxscore)})`
+        : `表示: ch${cd.id} ${cd.name}` + (cd.count ? ` ×${cd.count}` : ` (${fmtScore(cd.maxscore)})`);
+    return;
+  }
+  if (D.headType === "classify" && D.cls) {
+    const t = D.cls.top[0];
+    $("det-badge").textContent = `Top-1: ${t.name} (${(t.prob * 100).toFixed(1)}%)`;
+    return;
+  }
+  if (D.headType === "depth" && D.depth) {
+    $("det-badge").textContent = `深度: ${D.depth.min}〜${D.depth.max}m (中央値 ${D.depth.median}m)`;
+    return;
+  }
+  if (D.headType === "sem" && D.sem) {
+    const t = D.sem.shares[0];
+    $("det-badge").textContent = `セグメント: ${D.sem.nc}ch (最多 ${t.name} ${t.pct.toFixed(1)}%)`;
     return;
   }
   const c = {};
   for (const b of D.boxes) c[b.name] = (c[b.name] || 0) + 1;
-  $("det-badge").textContent = "検出: " + Object.entries(c).map(([k, v]) => v > 1 ? `${k}×${v}` : k).join(" · ");
+  $("det-badge").textContent = D.boxes.length
+    ? "検出: " + Object.entries(c).map(([k, v]) => v > 1 ? `${k}×${v}` : k).join(" · ")
+    : "検出なし";
 }
 
 function strip() {
@@ -23,7 +41,8 @@ function strip() {
     }
   }
   if (selStage === "out") {
-    el.innerHTML = `${HEAD_NAME} 出力 · (${OUT_SHAPE.join(", ")}) <span class="m">· P3 (6400) + P4 (1600) + P5 (400) → NMS · ONNX ${HEAD_ONNX.total} ops · 合計 ${fmt(D.detectParams)} params</span>`;
+    const midTxt = IS_SPECIAL ? `${sc.role}` : `P3 (6400) + P4 (1600) + P5 (400) → ${IS_OBB ? "回転 NMS" : "NMS"}`;
+    el.innerHTML = `${HEAD_NAME} 出力 · (${OUT_SHAPE.join(", ")}) <span class="m">· ${esc(midTxt)} · ONNX ${HEAD_ONNX.total} ops · 合計 ${fmt(D.detectParams)} params</span>`;
     return;
   }
   const st = sc.stages[selStage];
@@ -37,7 +56,7 @@ function strip() {
   el.innerHTML = `${sc.name} · ${esc(st.title)} <span class="m">· ${esc(st.path)} · ${esc(st.op)} · → (1,${st.C},${st.H},${st.W})${st.params ? ` · ${fmt(st.params)} params` : ""}</span>`;
 }
 
-function renderAll() { renderDiagram(); renderValues(); strip(); }
+function renderAll(scrollCode = true) { renderDiagram(); renderCode(scrollCode); renderValues(); strip(); }
 
 function selectScale(nextScale) {
   selScale = nextScale;
@@ -95,6 +114,21 @@ function bindEvents() {
     const n = e.target.closest(".node[data-st], .fn-outer[data-st]");
     if (n) toggleExpandStage(n.dataset.st);
   });
+  $("code-pre").addEventListener("click", e => {
+    const ex = e.target.closest("[data-exp-st]");
+    if (ex) { toggleExpandStage(ex.dataset.expSt); return; }
+    const row = e.target.closest("div[data-st]");
+    if (!row) return;
+    selStage = row.dataset.st;
+    selFn = row.dataset.fn !== undefined ? +row.dataset.fn : null;
+    mode = "sel";
+    renderAll(false);
+  });
+  $("code-pre").addEventListener("dblclick", e => {
+    if (e.target.closest("[data-exp-st]")) return;
+    const row = e.target.closest("div[data-st]");
+    if (row && !row.classList.contains("sub")) toggleExpandStage(row.dataset.st);
+  });
   $("gran-onnx").onclick = () => setGran("onnx");
   $("gran-pt").onclick = () => setGran("pytorch");
   $("expand-all-fn").onclick = () => {
@@ -129,7 +163,7 @@ function bindEvents() {
   $("mode-matrix").onclick = () => { mode = "matrix"; renderValues(); };
   addEventListener("keydown", e => {
     if (e.target.closest?.("input,textarea,button,select")) return;
-    if (e.key === "1" || e.key === "2" || e.key === "3") { selectScale(+e.key - 1); return; }
+    if (IS_MULTI_SCALE && (e.key === "1" || e.key === "2" || e.key === "3")) { selectScale(+e.key - 1); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const d = e.key === "ArrowDown" ? 1 : -1;
@@ -159,6 +193,14 @@ function initPage() {
   ).join("");
   $("thumb-size").value = String(thumbSize);
   $("thumb-val").textContent = thumbSize + "px";
+  if (!IS_MULTI_SCALE) {
+    $("scale-seg").hidden = true;
+    $("mode-matrix").hidden = true;
+  }
+  if (!D.classOrder || !D.classOrder.length) {
+    const cb = document.querySelector(".cls-bar");
+    if (cb) cb.hidden = true;
+  }
   if (IS_POSE) {
     const bar = $("cls-drawer").querySelector(".cls-drawer-bar");
     bar.querySelector(".lbl").textContent = "関節（17点）を選択:";
@@ -167,6 +209,7 @@ function initPage() {
     $("cls-drawer-all").textContent = "全関節";
   }
   bindDivider($("divider"), "pane-left", "pane-right", 120);
+  bindDivider($("h-divider"), "pane-code", "pane-values", 80);
   bindEvents();
   clsPicker.populate();
   badge();

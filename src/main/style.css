@@ -1,7 +1,6 @@
 /* モデル全体ページ（yolo*_viz.html）固有のスタイル */
-.model-nav { flex: none; display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--surface); }
-.model-nav a { font: 600 10.5px var(--mono); color: var(--muted); text-decoration: none; padding: 2px 7px; height: 20px; display: inline-flex; align-items: center; white-space: nowrap; }
-.model-nav a + a { border-left: 1px solid var(--line); }
+.model-nav { flex: 0 1 auto; display: inline-flex; flex-wrap: wrap; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: var(--surface); }
+.model-nav a { font: 600 10px var(--mono); color: var(--muted); text-decoration: none; padding: 1px 6px; height: 19px; display: inline-flex; align-items: center; white-space: nowrap; border-radius: 5px; }
 .model-nav a:hover { background: var(--op); color: var(--fg); }
 .model-nav a.active { background: var(--fg); color: var(--bg); }
 .head-link { flex: none; display: inline-flex; align-items: center; font: 600 10.5px var(--sans); color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 999px; padding: 2px 9px; height: 22px; text-decoration: none; white-space: nowrap; }
@@ -49,27 +48,6 @@
 .dg .outer-close { font: 700 10px var(--sans); fill: var(--muted); cursor: pointer; }
 .dg .outer-close:hover { fill: var(--router); }
 
-/* 右上: PyTorch コードペイン */
-.code { flex: 1; min-height: 0; overflow: auto; background: var(--surface); }
-.code pre { margin: 0; padding: 6px 0; font: 11.5px/1.55 var(--mono); min-width: max-content; }
-.code pre > div { white-space: pre; padding-right: 16px; border-left: 3px solid transparent; display: flex; cursor: pointer; }
-.code .no { width: 3.6em; padding-right: 10px; text-align: right; color: var(--muted); user-select: none; background: var(--surface); flex: none; position: sticky; left: 0; }
-.code pre > div.plain { cursor: default; }
-.code pre > div.sub { background: color-mix(in srgb, var(--pane-head) 72%, var(--surface)); border-left-color: var(--line); }
-.code pre > div.sub .no { background: color-mix(in srgb, var(--pane-head) 72%, var(--surface)); font-size: 10px; }
-.code pre > div.head { background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface)); border-left-color: var(--accent-ink); font-weight: 600; }
-.code pre > div.head .no { background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface)); }
-.code pre > div:not(.plain):hover { background: var(--hot); }
-.code pre > div:not(.plain):hover .no { background: var(--hot); }
-.code pre > div.sel { background: var(--accent-soft); border-left-color: var(--accent); }
-.code pre > div.sel .no { background: var(--accent-soft); }
-.code .c { color: var(--muted); font-style: italic; }
-.code .k { color: var(--accent-ink); }
-.code .f { color: var(--ff); font-weight: 600; }
-.code .v { font-weight: 600; }
-.code .tg { color: var(--accent-ink); font-weight: 700; padding: 0 4px; border-radius: 3px; }
-.code .tg:hover { background: var(--accent); color: #111; }
-
 /* 値ペイン固有（演算テーブル・中身ストリップ・全層グリッド） */
 .strip { font: 10.5px/1.6 var(--mono); padding: 5px 8px; border-radius: 6px; background: var(--pane-head); border: 1px dashed var(--rule); overflow-x: auto; white-space: nowrap; }
 .ops .src { color: var(--muted); }
@@ -89,14 +67,3 @@
 /* ONNX 粒度展開モード固有スタイル */
 .expand-pill { border: 1px solid var(--line); background: var(--surface); color: var(--fg); font: 600 11px/1 var(--sans); padding: 4px 9px; border-radius: 999px; cursor: pointer; }
 .expand-pill:hover { background: var(--hot); }
-
-/* Classify / Semantic / RT-DETR 追加パネル */
-.prob-list { display: flex; flex-direction: column; gap: 4px; max-width: 560px; }
-.prob-row { display: flex; align-items: center; gap: 7px; padding: 3px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--pane-head); font: 11px var(--mono); cursor: pointer; }
-.prob-row:hover { border-color: var(--rule); background: var(--hot); }
-.prob-row.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--pane-head)); font-weight: 600; }
-.prob-row .pn { min-width: 11em; font-family: var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.prob-row .pb { flex: 1; height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; min-width: 60px; }
-.prob-row .pb i { display: block; height: 100%; border-radius: 4px; background: var(--ff); }
-.prob-row .pv { min-width: 4.5em; text-align: right; color: var(--fg); }
-.sem-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; border: 1px solid rgba(0,0,0,.2); }
