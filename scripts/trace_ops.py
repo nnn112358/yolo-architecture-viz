@@ -3,7 +3,9 @@
 - TorchFunctionMode で torch / Tensor の関数呼び出しを捕まえる
 - フォワードフックの動的コールスタックから実行中の nn.Module パス（共有 ReLU/SiLU 含む）を正確に解決する
 - 出力テンソルを追跡して DAG を構築し、in-place 演算（ReLU/SiLU/Dropout 等）も入力元を正確に保持する
-- Conv2d・BatchNorm2d・SiLU を含むすべての PyTorch 演算を 1 演算 1 ノードで展開表示する
+- Conv2d・SiLU を含むすべての PyTorch 演算を 1 演算 1 ノードで展開表示する
+- ultralytics の推論（predict / export）と同じく、トレース前に model.fuse() で Conv+BN を融合し、
+  RepConv / RepVGGDW を再パラメータ化する（--no-fuse で融合前の BatchNorm 付きの構造をトレース）
 """
 import argparse, base64, json, linecache, os, pathlib, re, sys
 import cv2, numpy as np, torch
@@ -18,6 +20,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("out", nargs="?", default=None)
 ap.add_argument("out_vals", nargs="?", default=None)
 ap.add_argument("--model", choices=list(MODELS.keys()), default="yolo11")
+ap.add_argument("--no-fuse", action="store_true", help="model.fuse() を呼ばず、BatchNorm を残したままトレースする")
 args = ap.parse_args()
 
 cfg = MODELS[args.model]
@@ -28,6 +31,12 @@ OUT.parent.mkdir(parents=True, exist_ok=True)
 OUT_VALS.parent.mkdir(parents=True, exist_ok=True)
 ROOT = os.path.dirname(ultralytics.__file__)
 model, _, _, X, _ = load_model_and_sample(cfg["weights"], imgsz=cfg.get("imgsz", 640), loader=cfg.get("loader"))
+if not args.no_fuse:
+    model = model.fuse(verbose=False)  # predict() と同じ: Conv+BN 融合、RepConv/RepVGGDW 再パラメータ化
+# SPPF は CPU かつ非 export 時だけ 5×5 プーリングを 1×5→5×1 の 2 段に分ける。ONNX / GPU と同じ 5×5 1 段で記録する
+for m in model.modules():
+    if isinstance(m, blk.SPPF):
+        m.export = True
 HEAD_IDX = len(model.model) - 1
 
 stack = []
