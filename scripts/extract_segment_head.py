@@ -10,15 +10,16 @@ import cv2, numpy as np, torch, torch.nn.functional as F, ultralytics
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from common import (
-    MODELS, REPO_ROOT, b64, decode_detections,
+    MODELS, REPO_ROOT, b64, conv_stage_code, decode_detections,
     funcs_conv, funcs_conv2d, funcs_convt, funcs_dfl, funcs_direct_box, funcs_sigmoid,
-    jpg, load_model_and_sample, png_cam, png_gray, run_layers,
+    fuse_for_inference, jpg, load_model_and_sample, nparams, pack_stage, png_cam, png_gray, r4, run_layers, stats_of,
 )
 
 SEG_MODELS = [k for k, v in MODELS.items() if v.get("task") == "seg"]
 ap = argparse.ArgumentParser()
 ap.add_argument("out", nargs="?", default=None)
 ap.add_argument("--model", choices=SEG_MODELS, default="yolo11_seg")
+ap.add_argument("--no-fuse", action="store_true", help="model.fuse() を呼ばず、BatchNorm を残したまま抽出する")
 args = ap.parse_args()
 
 cfg = MODELS[args.model]
@@ -26,6 +27,7 @@ OUT = pathlib.Path(args.out) if args.out else (REPO_ROOT / cfg["data_dir"] / "se
 OUT.parent.mkdir(parents=True, exist_ok=True)
 
 model, img0, img, x, src_name = load_model_and_sample(cfg["weights"])
+model = fuse_for_inference(model, fuse=not args.no_fuse)
 names = model.names
 det = model.model[-1]
 head_idx = len(model.model) - 1
@@ -35,41 +37,6 @@ nm = int(det.nm)
 reg_max = int(getattr(det, "reg_max", 16))
 has_dw = isinstance(det.cv3[0][0], torch.nn.Sequential)
 is_proto26 = hasattr(det.proto, "feat_refine")
-
-
-def r4(v):
-    return float(f"{float(v):.4g}")
-
-
-def stats_of(a):
-    a = np.asarray(a, np.float32)
-    h, e = np.histogram(a, 24)
-    return dict(min=r4(a.min()), max=r4(a.max()), mean=r4(a.mean()), std=r4(a.std()),
-                hist=h.tolist(), range=[r4(e[0]), r4(e[-1])])
-
-
-def nparams(m):
-    return int(sum(p.numel() for p in m.parameters()))
-
-
-def pack_stage(sid, branch, title, op, path, code, desc, tensor, params, mean_mode="abs"):
-    a = tensor[0].numpy() if tensor.ndim == 4 else tensor.numpy()
-    C, H, W = a.shape[0], a.shape[1], a.shape[2]
-    std = a.reshape(C, -1).std(1)
-    top = np.argsort(-std)[:min(8, C)]
-    ch_pool = {str(int(c)): png_gray(a[int(c)], min(H, 80)) for c in top}
-    if mean_mode == "max_sqrt":
-        m_img = png_gray(a.max(0) ** 0.5, min(H, 96))
-    elif mean_mode == "mean_raw":
-        m_img = png_gray(a.mean(0), min(H, 96))
-    else:
-        m_img = png_gray(np.abs(a).mean(0), min(H, 96))
-    return dict(
-        id=sid, branch=branch, title=title, op=op, path=path, code=code, desc=desc,
-        C=int(C), H=int(H), W=int(W), params=int(params),
-        mean=m_img, ch=[dict(idx=int(c)) for c in top], chPool=ch_pool,
-        stats=stats_of(a),
-    )
 
 
 def run_proto_steps(pr, feats_in):
@@ -128,7 +95,7 @@ with torch.no_grad():
     proto_stages["proto_cv1"] = pack_stage(
         "proto_cv1", "proto", "proto.cv1 · Conv 3×3", f"Conv({c_proto_in}→{c_proto_mid}, k=3, s=1)",
         f"model.{head_idx}.proto.cv1",
-        f"p0 = F.silu(F.batch_norm(F.conv2d({p_cv1_var}, proto.cv1.conv.weight, padding=1), proto.cv1.bn))",
+        conv_stage_code("p0", p_cv1_var, "proto.cv1", pr.cv1, padding=1),
         "ProtoNet の 1 段目（全スケール共有）。80×80 の空間特徴をマスク生成向けに整える。",
         p_cv1, nparams(pr.cv1),
     )
@@ -142,14 +109,14 @@ with torch.no_grad():
     proto_stages["proto_cv2"] = pack_stage(
         "proto_cv2", "proto", "proto.cv2 · Conv 3×3", f"Conv({c_proto_mid}→{c_proto_mid}, k=3, s=1)",
         f"model.{head_idx}.proto.cv2",
-        "p2 = F.silu(F.batch_norm(F.conv2d(p1, proto.cv2.conv.weight, padding=1), proto.cv2.bn))",
+        conv_stage_code("p2", "p1", "proto.cv2", pr.cv2, padding=1),
         "160×160 解像度での 3×3 畳み込み。転置畳み込みの格子アーティファクトを滑らかにし、物体境界に沿った空間特徴を作る。",
         p_cv2, nparams(pr.cv2),
     )
     proto_stages["proto_cv3"] = pack_stage(
         "proto_cv3", "proto", "proto.cv3 · 32 マスク", f"Conv({c_proto_mid}→{nm}, k=1, s=1)",
         f"model.{head_idx}.proto.cv3",
-        "protos = F.silu(F.batch_norm(F.conv2d(p2, proto.cv3.conv.weight), proto.cv3.bn))  # (1,32,160,160)",
+        conv_stage_code("protos", "p2", "proto.cv3", pr.cv3, comment="(1,32,160,160)"),
         f"ProtoNet の最終出力。画像全体に対して {nm} 枚のベースマスク（Prototype Masks, 160×160）を生成する。各検出物体の {nm}ch マスク係数と線形結合して個別マスクを作る。",
         p_cv3, nparams(pr.cv3),
     )
@@ -224,13 +191,13 @@ with torch.no_grad():
             ),
             "cv2_0": pack_stage(
                 "cv2_0", "box", "cv2.0 · Conv 3×3", f"Conv({C_in}→{c2_hid}, k=3, s=1)",
-                f"model.{head_idx}.cv2.{s}.0", f"b0 = F.silu(F.batch_norm(F.conv2d({IN_NAMES[s]}, cv2.{s}.0.conv.weight, padding=1), cv2.{s}.0.bn))",
+                f"model.{head_idx}.cv2.{s}.0", conv_stage_code("b0", IN_NAMES[s], f"cv2.{s}.0", cv2_m[0], padding=1),
                 f"Box 回帰枝の 1 段目。3×3 畳み込みで {C_in}ch から {c2_hid}ch へ変換し、物体の輪郭・境界位置を捉える特徴を作る。",
                 b0, nparams(cv2_m[0]),
             ),
             "cv2_1": pack_stage(
                 "cv2_1", "box", "cv2.1 · Conv 3×3", f"Conv({c2_hid}→{c2_hid}, k=3, s=1)",
-                f"model.{head_idx}.cv2.{s}.1", f"b1 = F.silu(F.batch_norm(F.conv2d(b0, cv2.{s}.1.conv.weight, padding=1), cv2.{s}.1.bn))",
+                f"model.{head_idx}.cv2.{s}.1", conv_stage_code("b1", "b0", f"cv2.{s}.1", cv2_m[1], padding=1),
                 "Box 回帰枝の 2 段目。受容野を広げながら 4 辺の距離予測に向けた空間特徴を洗練する。",
                 b1, nparams(cv2_m[1]),
             ),
@@ -260,25 +227,25 @@ with torch.no_grad():
             c3_hid = int(cv3_m[0][1].conv.out_channels)
             stages["cv3_0_0"] = pack_stage(
                 "cv3_0_0", "cls", "cv3.0.0 · DWConv 3×3", f"DWConv({C_in}→{C_in}, k=3, g={C_in})",
-                f"model.{head_idx}.cv3.{s}.0.0", f"c0 = F.silu(F.batch_norm(F.conv2d({IN_NAMES[s]}, cv3.{s}.0.0.conv.weight, padding=1, groups={C_in}), cv3.{s}.0.0.bn))",
+                f"model.{head_idx}.cv3.{s}.0.0", conv_stage_code("c0", IN_NAMES[s], f"cv3.{s}.0.0", cv3_m[0][0], padding=1, groups=C_in),
                 f"Depthwise 分離畳み込みの 1 段目（空間方向）。{C_in} チャンネルごとに独立した 3×3 フィルタを掛ける。",
                 c00, nparams(cv3_m[0][0]),
             )
             stages["cv3_0_1"] = pack_stage(
                 "cv3_0_1", "cls", "cv3.0.1 · PWConv 1×1", f"Conv({C_in}→{c3_hid}, k=1, s=1)",
-                f"model.{head_idx}.cv3.{s}.0.1", f"c1 = F.silu(F.batch_norm(F.conv2d(c0, cv3.{s}.0.1.conv.weight), cv3.{s}.0.1.bn))",
+                f"model.{head_idx}.cv3.{s}.0.1", conv_stage_code("c1", "c0", f"cv3.{s}.0.1", cv3_m[0][1]),
                 f"Depthwise 分離畳み込みの 1 段目（Pointwise 1×1）。{C_in}ch の情報を混合して {c3_hid}ch に変換する。",
                 c01, nparams(cv3_m[0][1]),
             )
             stages["cv3_1_0"] = pack_stage(
                 "cv3_1_0", "cls", "cv3.1.0 · DWConv 3×3", f"DWConv({c3_hid}→{c3_hid}, k=3, g={c3_hid})",
-                f"model.{head_idx}.cv3.{s}.1.0", f"c2 = F.silu(F.batch_norm(F.conv2d(c1, cv3.{s}.1.0.conv.weight, padding=1, groups={c3_hid}), cv3.{s}.1.0.bn))",
+                f"model.{head_idx}.cv3.{s}.1.0", conv_stage_code("c2", "c1", f"cv3.{s}.1.0", cv3_m[1][0], padding=1, groups=c3_hid),
                 f"Depthwise 分離畳み込みの 2 段目（空間方向）。{c3_hid} チャンネルそれぞれに 3×3 フィルタを掛ける。",
                 c10, nparams(cv3_m[1][0]),
             )
             stages["cv3_1_1"] = pack_stage(
                 "cv3_1_1", "cls", "cv3.1.1 · PWConv 1×1", f"Conv({c3_hid}→{c3_hid}, k=1, s=1)",
-                f"model.{head_idx}.cv3.{s}.1.1", f"c3 = F.silu(F.batch_norm(F.conv2d(c2, cv3.{s}.1.1.conv.weight), cv3.{s}.1.1.bn))",
+                f"model.{head_idx}.cv3.{s}.1.1", conv_stage_code("c3", "c2", f"cv3.{s}.1.1", cv3_m[1][1]),
                 "Depthwise 分離畳み込みの 2 段目（Pointwise 1×1）。最終分類の直前特徴を作る。",
                 c11, nparams(cv3_m[1][1]),
             )
@@ -287,13 +254,13 @@ with torch.no_grad():
             c3_hid = int(cv3_m[0].conv.out_channels)
             stages["cv3_0"] = pack_stage(
                 "cv3_0", "cls", "cv3.0 · Conv 3×3", f"Conv({C_in}→{c3_hid}, k=3, s=1)",
-                f"model.{head_idx}.cv3.{s}.0", f"c0 = F.silu(F.batch_norm(F.conv2d({IN_NAMES[s]}, cv3.{s}.0.conv.weight, padding=1), cv3.{s}.0.bn))",
+                f"model.{head_idx}.cv3.{s}.0", conv_stage_code("c0", IN_NAMES[s], f"cv3.{s}.0", cv3_m[0], padding=1),
                 f"Class 分類枝の 1 段目。標準 3×3 畳み込みで {C_in}ch から {c3_hid}ch へ変換する。",
                 c0, nparams(cv3_m[0]),
             )
             stages["cv3_1"] = pack_stage(
                 "cv3_1", "cls", "cv3.1 · Conv 3×3", f"Conv({c3_hid}→{c3_hid}, k=3, s=1)",
-                f"model.{head_idx}.cv3.{s}.1", f"c1 = F.silu(F.batch_norm(F.conv2d(c0, cv3.{s}.1.conv.weight, padding=1), cv3.{s}.1.bn))",
+                f"model.{head_idx}.cv3.{s}.1", conv_stage_code("c1", "c0", f"cv3.{s}.1", cv3_m[1], padding=1),
                 f"Class 分類枝の 2 段目。標準 3×3 畳み込みで {c3_hid}ch のクラス識別特徴を洗練する。",
                 c1, nparams(cv3_m[1]),
             )
@@ -313,13 +280,13 @@ with torch.no_grad():
         )
         stages["cv4_0"] = pack_stage(
             "cv4_0", "mask", "cv4.0 · Conv 3×3", f"Conv({C_in}→{nm}, k=3, s=1)",
-            f"model.{head_idx}.cv4.{s}.0", f"m0 = F.silu(F.batch_norm(F.conv2d({IN_NAMES[s]}, cv4.{s}.0.conv.weight, padding=1), cv4.{s}.0.bn))",
+            f"model.{head_idx}.cv4.{s}.0", conv_stage_code("m0", IN_NAMES[s], f"cv4.{s}.0", cv4_m[0], padding=1),
             f"Mask 係数枝の 1 段目。3×3 畳み込みで {C_in}ch から {nm}ch へ変換し、各物体が {nm} 枚のベースマスクをどう組み合わせるかの手がかりを作る。",
             m0, nparams(cv4_m[0]),
         )
         stages["cv4_1"] = pack_stage(
             "cv4_1", "mask", "cv4.1 · Conv 3×3", f"Conv({nm}→{nm}, k=3, s=1)",
-            f"model.{head_idx}.cv4.{s}.1", f"m1 = F.silu(F.batch_norm(F.conv2d(m0, cv4.{s}.1.conv.weight, padding=1), cv4.{s}.1.bn))",
+            f"model.{head_idx}.cv4.{s}.1", conv_stage_code("m1", "m0", f"cv4.{s}.1", cv4_m[1], padding=1),
             f"Mask 係数枝の 2 段目。{nm}ch の空間特徴を洗練し、重なり合う物体同士を区別する係数表現を作る。",
             m1, nparams(cv4_m[1]),
         )

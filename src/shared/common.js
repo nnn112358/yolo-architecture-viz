@@ -3,8 +3,84 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const fmt = n => n.toLocaleString("en-US");
 const fmtScore = v => v <= 0 ? "0.00" : v < 0.01 ? v.toFixed(4) : v.toFixed(2);
+const tup = a => !a ? "unknown" : a.length ? "(" + a.join(",") + ")" : "scalar";
 const canv = (attrs, w, h) => `<canvas ${attrs} style="width:${w}px;height:${h || w}px"></canvas>`;
 const BLANK_IMG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+/* ---------- 演算ファミリー・ラベル・コードハイライト・ONNX インスペクタ ---------- */
+const OP_FAM = {
+  conv: "conv", conv_transpose2d: "conv", convtranspose: "conv", linear: "conv", gemm: "conv",
+  chunk: "structure", split: "structure", cat: "structure", concat: "structure", view: "structure", reshape: "structure",
+  transpose: "structure", permute: "structure", flatten: "structure", contiguous: "structure", unsqueeze: "structure", squeeze: "structure",
+  clone: "structure", getitem: "structure", setitem: "structure", slice: "structure", interpolate: "structure", resize: "structure", pad: "structure",
+  layer_norm: "structure", layernormalization: "structure", batch_norm: "structure", cast: "structure", float: "structure", where: "structure", expand: "structure", gather: "structure", gatherelements: "structure",
+  add: "ff", sub: "ff", mul: "ff", div: "ff", silu: "ff", relu: "ff", gelu: "ff", erf: "ff", exp: "ff", log: "ff", clip: "ff", clamp: "ff",
+  max_pool2d: "router", maxpool: "router", avg_pool2d: "router", averagepool: "router", globalaveragepool: "router", adaptive_avg_pool2d: "router",
+  reducemax: "router", reducesum: "router", topk: "router",
+  matmul: "attention", softmax: "attention", gridsample: "attention", grid_sampler: "attention", multi_head_attention_forward: "attention",
+  sigmoid: "output", argmax: "output",
+};
+
+const ONNX_OP_SHORT = {
+  Add: "+ Add", Sub: "− Sub", Mul: "× Mul", Div: "÷ Div", MatMul: "@ MatMul",
+  Sigmoid: "Sigmoid", Softmax: "Softmax", Relu: "ReLU", Concat: "Concat",
+  Split: "Split", Slice: "Slice", Reshape: "Reshape", Transpose: "Transpose",
+  GridSample: "GridSample", ArgMax: "ArgMax", TopK: "TopK",
+  GlobalAveragePool: "GlobalAvgPool", LayerNormalization: "LayerNorm",
+};
+
+function onnxOpLabel(u, resizeLabel = "Resize") {
+  const cmt = u.cmt || "";
+  if (u.onnxOp === "Conv") {
+    const [, k] = /^(\d+×\d+)/.exec(cmt) || [];
+    return `Conv${k ? " " + k : ""}${cmt.includes("s2") ? " s2" : ""}${cmt.includes("dw") ? " dw" : ""}`;
+  }
+  if (u.onnxOp === "ConvTranspose") {
+    const [, k] = /^(\d+×\d+)/.exec(cmt) || [];
+    const up = /↑\d+/.exec(cmt);
+    return `ConvT${k ? " " + k : ""}${up ? " " + up[0] : ""}`;
+  }
+  if (u.onnxOp === "Gemm") return `Gemm ${cmt}`.trim();
+  if (u.onnxOp === "MaxPool") return `MaxPool ${cmt}`.trim();
+  if (u.onnxOp === "AveragePool") return `AvgPool ${cmt}`.trim();
+  if (u.onnxOp === "Resize") return resizeLabel;
+  return ONNX_OP_SHORT[u.onnxOp] || u.onnxOp;
+}
+
+function hlCode(t) {
+  const h = t.indexOf("#"), code = h < 0 ? t : t.slice(0, h), cm = h < 0 ? "" : t.slice(h);
+  const c = esc(code).replace(
+    /(\b(?:def|class|return|import|as|self)\b)|(\b(?:F|torch|nn|onnx)\.\w+|\.(?:chunk|split|view|reshape|transpose|permute|flatten|contiguous|softmax|unsqueeze|sigmoid|sum)(?=\())|(\b(?:x\d*(?:_\d+)?|o\d+(?:_\d+)?)\b)/g,
+    (m, k, f, v) => k ? `<span class="k">${k}</span>` : f ? `<span class="f">${f}</span>` : `<span class="v">${v}</span>`,
+  );
+  return c + (cm ? `<span class="c">${esc(cm)}</span>` : "");
+}
+
+function renderOnnxInspector(u) {
+  let d = "";
+  const attrEntries = Object.entries(u.attrs || {});
+  if (attrEntries.length) {
+    d += `<div class="sec">ONNX Attributes (${attrEntries.length})</div><div class="onnx-kv">`;
+    for (const [ak, av] of attrEntries) {
+      d += `<span><b>${esc(ak)}</b>${esc(Array.isArray(av) ? "[" + av.join(", ") + "]" : String(av))}</span>`;
+    }
+    d += `</div>`;
+  }
+  d += `<div class="sec">ONNX Inputs (${u.inputs.length}) &amp; Outputs (${u.outputs.length})</div><table class="ops">`;
+  for (const inp of u.inputs) {
+    const sh = inp.shape ? tup(inp.shape) : "unknown";
+    const initBadge = inp.init ? `<span class="onnx-init-tag">WEIGHT · ${fmt(inp.init.params)} params</span>` : "";
+    const stHtml = inp.init && inp.init.stats
+      ? `<div class="onnx-stats">min=${inp.init.stats.min} · max=${inp.init.stats.max} · mean=${inp.init.stats.mean} · std=${inp.init.stats.std}</div>`
+      : "";
+    d += `<tr><td class="fn">IN</td><td><div><b>${esc(inp.name)}</b>${initBadge}</div><div style="color:var(--muted)">${esc(inp.dtype)} ${esc(sh)}</div>${stHtml}</td></tr>`;
+  }
+  for (const out of u.outputs) {
+    const sh = out.shape ? tup(out.shape) : "unknown";
+    d += `<tr><td class="fn">OUT</td><td><div><b>${esc(out.name)}</b></div><div style="color:var(--muted)">${esc(out.dtype)} ${esc(sh)}</div></td></tr>`;
+  }
+  return d + `</table>`;
+}
 
 // カラーマップ（紺→青緑→琥珀→白）
 const STOPS = [[0, [8, 12, 24]], [0.3, [24, 70, 110]], [0.55, [60, 165, 180]], [0.8, [242, 165, 65]], [1, [255, 246, 220]]];
@@ -55,16 +131,32 @@ const CLS_COLOR = n => {
 };
 function drawBoxes(g, boxes, namesMap, s = 1, lw = 3, label = true) {
   for (const b of boxes) {
-    const [x1, y1, x2, y2] = b.xyxy.map(v => v * s);
     const name = b.name || namesMap[b.cls];
-    g.strokeStyle = CLS_COLOR(name); g.lineWidth = lw; g.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    const col = CLS_COLOR(name);
+    g.strokeStyle = col; g.lineWidth = lw;
+    let lx, ly;
+    if (b.xywhr) {
+      const [cx, cy, bw, bh, ang] = b.xywhr;
+      g.save();
+      g.translate(cx * s, cy * s);
+      g.rotate(ang);
+      g.strokeRect(-bw * s / 2, -bh * s / 2, bw * s, bh * s);
+      g.restore();
+      lx = b.xyxy[0] * s; ly = b.xyxy[1] * s;
+    } else {
+      const [x1, y1, x2, y2] = b.xyxy.map(v => v * s);
+      g.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      lx = x1; ly = y1;
+    }
     if (label) {
-      const fs = Math.max(10, Math.round(15 * s * 1.3)), t = `${name} ${b.conf.toFixed(2)}`;
+      const fs = Math.max(10, Math.round(15 * s * 1.3));
+      const angTxt = b.angleDeg !== undefined ? ` ${b.angleDeg}°` : "";
+      const t = `${name} ${b.conf.toFixed(2)}${angTxt}`;
       g.font = `600 ${fs}px ui-monospace, monospace`;
       const w = g.measureText(t).width + 6;
-      const ly = y1 - fs - 4 < 0 ? y1 : y1 - fs - 4;
-      g.fillStyle = CLS_COLOR(name); g.fillRect(x1 - lw / 2, ly, w, fs + 4);
-      g.fillStyle = "#10141f"; g.fillText(t, x1 + 2, ly + fs);
+      const ty = ly - fs - 4 < 0 ? ly : ly - fs - 4;
+      g.fillStyle = col; g.fillRect(lx - lw / 2, ty, w, fs + 4);
+      g.fillStyle = "#10141f"; g.fillText(t, lx + 2, ty + fs);
     }
   }
 }
@@ -177,6 +269,16 @@ function dflSVG(f) {
   });
   return `<div class="t">softmax(16 段階) と期待値（橙の線）</div><svg width="${2 * W + 18}" height="${2 * (H + 26)}">${s}</svg>`;
 }
+function segCoeffSVG(box) {
+  const mc = box.mc || [], W = 310, H = 92, mx = Math.max(0.5, ...mc.map(Math.abs)), mid = 48, bw = W / mc.length;
+  let s = `<line x1="0" y1="${mid}" x2="${W}" y2="${mid}" stroke="var(--rule)" stroke-width="1"/>`;
+  mc.forEach((v, k) => {
+    const h = Math.abs(v) / mx * 36, y = v >= 0 ? mid - h : mid, col = v >= 0 ? "var(--ff)" : "var(--router)";
+    s += `<rect x="${(k * bw + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, bw - 2).toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${col}" opacity="0.85"><title>P${k}: ${v >= 0 ? "+" : ""}${v.toFixed(3)}</title></rect>`;
+  });
+  s += `<text x="0" y="10">正の係数 (青) / 負の係数 (橙) · 最大 |c|=${mx.toFixed(2)}</text><text x="0" y="${H - 2}">P0</text><text x="${W}" y="${H - 2}" text-anchor="end">P31</text>`;
+  return `<div class="t">マスク係数 32ch（${esc(box.name)} ${box.conf.toFixed(2)}）</div><svg width="${W}" height="${H}">${s}</svg>`;
+}
 function histSVG(v, title = "値の分布（橙の線 = 0）", W = 172) {
   const H = 58, mx = Math.max(...v.hist, 1), bw = W / v.hist.length; let s = "";
   v.hist.forEach((c, j) => { const h = c ? Math.max(1.5, c / mx * H) : 0; s += `<rect class="bar" x="${j * bw}" y="${14 + H - h}" width="${bw - 1}" height="${h}"/>`; });
@@ -209,7 +311,9 @@ function createClassPicker({ getData, getSelected, getClassInfo, onSelect, itemL
     const D = getData(), selCls = getSelected(), nmap = getNames(D), nc = Object.keys(nmap).length;
     $("cls-sort-score").classList.toggle("active", sort === "score");
     $("cls-sort-id").classList.toggle("active", sort === "id");
-    const base = sort === "id" ? [...Array(nc).keys()] : (D.classOrder || [...Array(nc).keys()]);
+    const base = sort === "id"
+      ? (D.classOrder && D.classOrder.length < nc ? [...D.classOrder].sort((a, b) => a - b) : [...Array(nc).keys()])
+      : (D.classOrder || [...Array(nc).keys()]);
     const list = query ? base.filter(cid => {
       const nm = String(nmap[cid] || "").toLowerCase();
       return nm.includes(query) || String(cid) === query || (`${idPrefix}${cid}`).includes(query) || (`${idPrefix} ${cid}`).includes(query);

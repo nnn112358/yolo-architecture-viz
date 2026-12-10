@@ -14,7 +14,7 @@ from torch.overrides import TorchFunctionMode
 from ultralytics.nn.modules import block as blk
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from common import MODELS, REPO_ROOT, load_model_and_sample
+from common import MODELS, REPO_ROOT, fuse_for_inference, load_model_and_sample
 
 ap = argparse.ArgumentParser()
 ap.add_argument("out", nargs="?", default=None)
@@ -30,13 +30,8 @@ OUT_VALS = pathlib.Path(args.out_vals) if args.out_vals else (ddir / "units.json
 OUT.parent.mkdir(parents=True, exist_ok=True)
 OUT_VALS.parent.mkdir(parents=True, exist_ok=True)
 ROOT = os.path.dirname(ultralytics.__file__)
-model, _, _, X, _ = load_model_and_sample(cfg["weights"], imgsz=cfg.get("imgsz", 640), loader=cfg.get("loader"))
-if not args.no_fuse:
-    model = model.fuse(verbose=False)  # predict() と同じ: Conv+BN 融合、RepConv/RepVGGDW 再パラメータ化
-# SPPF は CPU かつ非 export 時だけ 5×5 プーリングを 1×5→5×1 の 2 段に分ける。ONNX / GPU と同じ 5×5 1 段で記録する
-for m in model.modules():
-    if isinstance(m, blk.SPPF):
-        m.export = True
+model, _, _, X, _ = load_model_and_sample(cfg["weights"], imgsz=cfg.get("imgsz", 640), loader=cfg.get("loader"), in_ch=cfg.get("in_ch"))
+model = fuse_for_inference(model, fuse=not args.no_fuse)
 HEAD_IDX = len(model.model) - 1
 
 stack = []
@@ -266,6 +261,10 @@ def spec(i, m):
     if t == "Conv": c = m.conv; return f"Conv({c.in_channels}→{c.out_channels}, k={c.kernel_size[0]}, s={c.stride[0]})"
     if t == "SCDown": return f"SCDown({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, k={m.cv2.conv.kernel_size[0]}, s={m.cv2.conv.stride[0]})"
     if t == "AConv": c = m.cv1.conv; return f"AConv({c.in_channels}→{c.out_channels}, k={c.kernel_size[0]}, s={c.stride[0]})"
+    if t == "ADown": return f"ADown({m.cv1.conv.in_channels * 2}→{m.cv1.conv.out_channels + m.cv2.conv.out_channels}, s=2)"
+    if t == "MaxPool2d": return f"MaxPool2d(k={m.kernel_size}, s={m.stride})"
+    if t == "ZeroPad2d": return f"ZeroPad2d({m.padding})"
+    if t == "C3": return f"C3({m.cv1.conv.in_channels}→{m.cv3.conv.out_channels}, n={len(m.m)})"
     if t == "C2f": return f"C2f({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, n={len(m.m)})"
     if t == "C2fCIB": return f"C2fCIB({m.cv1.conv.in_channels}→{m.cv2.conv.out_channels}, n={len(m.m)})"
     if t == "C3k2":
@@ -296,7 +295,9 @@ def spec(i, m):
     if t == "Concat": return f"Concat(dim={m.d})"
     if t in ("Detect", "v10Detect"):
         return f"{t}(nc={m.nc}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}), reg_max={m.reg_max})"
-    if t in ("Segment", "Segment26"):
+    if t in ("OBB", "OBB26"):
+        return f"{t}(nc={m.nc}, ne={m.ne}, reg_max={m.reg_max}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"
+    if t in ("Segment", "Segment26", "YOLOESegment", "YOLOESegment26"):
         return f"{t}(nc={m.nc}, nm={m.nm}, npr={m.npr}, reg_max={m.reg_max}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"
     if t in ("Pose", "Pose26"):
         return f"{t}(nc={m.nc}, kpt_shape={tuple(m.kpt_shape)}, reg_max={m.reg_max}, ch=({', '.join(str(c[0].conv.in_channels) for c in m.cv2)}))"

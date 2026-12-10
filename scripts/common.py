@@ -4,10 +4,13 @@ import cv2, numpy as np, torch
 import ultralytics
 from ultralytics import RTDETR, YOLO
 from ultralytics.data.augment import LetterBox
+from ultralytics.nn.modules import block as blk
 try:
     from ultralytics.utils.nms import non_max_suppression
 except ImportError:
     from ultralytics.utils.ops import non_max_suppression
+
+from models import MODEL_NAV_ORDER, MODELS
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "assets"
@@ -15,189 +18,20 @@ WEIGHTS_DIR = REPO_ROOT / "weights"
 DOCS_DIR = REPO_ROOT / "docs"
 DEFAULT_IMAGE = ASSETS_DIR / "test.jpg"
 
-# 各モデルのレイアウト・メタデータ定義（23 層系: v8/v9、24 層系: v10/11/26）
-_COL24 = [0]*11 + [1]*6 + [2]*6 + [3]
-_ROW24 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 7, 6, 5, 4, 3, 2, 3, 5, 6, 7, 9, 10, 4]
-_COLS24 = ["BACKBONE (L0–L10)", "NECK · FPN 上向き (L11–L16)", "NECK · PAN 下向き (L17–L22)", "HEAD (L23)"]
-_ROLES24 = {
-    "4": "P3 として L15 でも使う", "6": "P4 として L12 でも使う", "10": "P5 として L21 でも使う", "13": "N4 として L18 でも使う",
-    "16": "小さい物体用（80×80）として Detect へ", "19": "中くらいの物体用（40×40）として Detect へ", "22": "大きい物体用（20×20）として Detect へ",
-}
 
-_COL23 = [0]*10 + [1]*6 + [2]*6 + [3]
-_ROW23 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 7, 6, 5, 4, 3, 2, 3, 5, 6, 7, 8, 9, 4]
-_COLS23 = ["BACKBONE (L0–L9)", "NECK · FPN 上向き (L10–L15)", "NECK · PAN 下向き (L16–L21)", "HEAD (L22)"]
-_ROLES23 = {
-    "4": "P3 として L14 でも使う", "6": "P4 として L11 でも使う", "9": "P5 として L20 でも使う", "12": "N4 として L17 でも使う",
-    "15": "小さい物体用（80×80）として Detect へ", "18": "中くらいの物体用（40×40）として Detect へ", "21": "大きい物体用（20×20）として Detect へ",
-}
-
-_COL22 = [0]*9 + [1]*6 + [2]*6 + [3]
-_ROW22 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 3, 5, 6, 7, 8, 9, 4]
-_COLS22 = ["BACKBONE (L0–L8)", "NECK · FPN 上向き (L9–L14)", "NECK · PAN 下向き (L15–L20)", "HEAD (L21)"]
-_ROLES22 = {
-    "4": "P3 として L13 でも使う", "6": "P4 として L10 でも使う", "8": "P5 として L19 でも使う", "11": "N4 として L16 でも使う",
-    "14": "小さい物体用（80×80）として Detect へ", "17": "中くらいの物体用（40×40）として Detect へ", "20": "大きい物体用（20×20）として Detect へ",
-}
-
-_COL10_CLS = [0]*9 + [1]
-_ROW10_CLS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 4]
-_COLS10_CLS = ["BACKBONE (L0–L8)", "HEAD (L9)"]
-_ROLES10_CLS = {"8": "最終特徴 (1,256,7,7) を Classify Head へ"}
-
-_COL18_SEM = [0]*11 + [1]*6 + [2]
-_ROW18_SEM = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 7, 6, 5, 4, 3, 2, 4]
-_COLS18_SEM = ["BACKBONE (L0–L10)", "NECK · FPN 上向き (L11–L16)", "HEAD (L17)"]
-_ROLES18_SEM = {
-    "4": "P3 として L15 でも使う", "6": "P4 として L12 でも使う",
-    "13": "補助出力（40×40）として SemanticSegment へ", "16": "主出力（80×80）として SemanticSegment へ",
-}
-
-_COL29_RTDETR = [0]*10 + [1]*12 + [2]*6 + [3]
-_ROW29_RTDETR = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9,              # L0-L9: HGNetv2 Backbone
-    11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,      # L10-L21: AIFI + FPN 上向き
-    1, 4, 5, 7, 9, 10,                          # L22-L27: PAN 下向き
-    5,                                          # L28: RTDETRDecoder
-]
-_COLS29_RTDETR = ["BACKBONE · HGNetv2 (L0–L9)", "ENCODER · AIFI + FPN (L10–L21)", "NECK · PAN 下向き (L22–L27)", "DECODER (L28)"]
-_ROLES29_RTDETR = {
-    "3": "P3 (80×80) として L19 でも使う", "7": "P4 (40×40) として L14 でも使う",
-    "12": "FPN P5 として L26 でも使う", "17": "FPN P4 として L23 でも使う",
-    "21": "P3/8 (80×80) 特徴として RTDETRDecoder へ", "24": "P4/16 (40×40) 特徴として RTDETRDecoder へ", "27": "P5/32 (20×20) 特徴として RTDETRDecoder へ",
-}
-
-MODELS = {
-    "yolo11": dict(
-        id="yolo11", title="YOLO11n", task="detect", weights="yolo11n.pt", out_html="yolo11_viz.html", data_dir="data/yolo11",
-        can_infer=True, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
-               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
-               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Detect"],
-    ),
-    "yolo11_seg": dict(
-        id="yolo11_seg", title="YOLO11n-seg", task="seg", weights="yolo11n-seg.pt", out_html="yolo11_seg_viz.html", data_dir="data/yolo11_seg",
-        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
-               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
-               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Segment Head"],
-    ),
-    "yolo11_pose": dict(
-        id="yolo11_pose", title="YOLO11n-pose", task="pose", weights="yolo11n-pose.pt", out_html="yolo11_pose_viz.html", data_dir="data/yolo11_pose",
-        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
-               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
-               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Pose Head"],
-    ),
-    "yolo12": dict(
-        id="yolo12", title="YOLO12n", task="detect", weights="yolo12n.pt", out_html="yolo12_viz.html", data_dir="data/yolo12",
-        can_infer=False, attn_layer=8, col_of=_COL22, row_of=_ROW22, cols=_COLS22, roles=_ROLES22,
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "A2C2f · P4",
-               "Conv · P5/32", "A2C2f · P5", "Upsample ×2", "Concat (+P4)", "A2C2f · N4",
-               "Upsample ×2", "Concat (+P3)", "A2C2f · 出力 P3", "Conv s2", "Concat (+N4)", "A2C2f · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C3k2 · 出力 P5", "Detect"],
-    ),
-    "yolo26": dict(
-        id="yolo26", title="YOLO26n", task="detect", weights="yolo26n.pt", out_html="yolo26_viz.html", data_dir="data/yolo26",
-        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
-               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
-               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Detect (DFLなし)"],
-    ),
-    "yolo26_seg": dict(
-        id="yolo26_seg", title="YOLO26n-seg", task="seg", weights="yolo26n-seg.pt", out_html="yolo26_seg_viz.html", data_dir="data/yolo26_seg",
-        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
-               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
-               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Segment26 Head"],
-    ),
-    "yolo26_pose": dict(
-        id="yolo26_pose", title="YOLO26n-pose", task="pose", weights="yolo26n-pose.pt", out_html="yolo26_pose_viz.html", data_dir="data/yolo26_pose",
-        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
-               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
-               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Pose26 Head"],
-    ),
-    "yolo26_depth": dict(
-        id="yolo26_depth", title="YOLO26n-depth", task="depth", weights="yolo26n-depth.pt", out_html="yolo26_depth_viz.html", data_dir="data/yolo26_depth",
-        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles={
-            "4": "P3 として L15 でも使う", "6": "P4 として L12 でも使う", "10": "P5 として L21 でも使う", "13": "N4 として L18 でも使う",
-            "16": "80×80 特徴として Depth Head へ", "19": "40×40 特徴として Depth Head へ", "22": "20×20 特徴として Depth Head へ",
-        },
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
-               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
-               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "Conv s2", "Concat (+N4)", "C3k2 · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C3k2+PSA · P5", "Depth Head"],
-    ),
-    "yolo26_sem": dict(
-        id="yolo26_sem", title="YOLO26n-sem", task="sem", weights="yolo26n-sem.pt", out_html="yolo26_sem_viz.html", data_dir="data/yolo26_sem",
-        can_infer=False, attn_layer=10, col_of=_COL18_SEM, row_of=_ROW18_SEM, cols=_COLS18_SEM, roles=_ROLES18_SEM,
-        names=["Conv · P1/2", "Conv · P2/4", "C3k2", "Conv · P3/8", "C3k2 · P3", "Conv · P4/16", "C3k2 · P4",
-               "Conv · P5/32", "C3k2", "SPPF", "C2PSA · P5", "Upsample ×2", "Concat (+P4)", "C3k2 · N4",
-               "Upsample ×2", "Concat (+P3)", "C3k2 · 出力 P3", "SemanticSegment"],
-    ),
-    "yolov8_cls": dict(
-        id="yolov8_cls", title="YOLOv8n-cls", task="classify", imgsz=224, weights="yolov8n-cls.pt", out_html="yolov8_cls_viz.html", data_dir="data/yolov8_cls",
-        can_infer=False, attn_layer=None, col_of=_COL10_CLS, row_of=_ROW10_CLS, cols=_COLS10_CLS, roles=_ROLES10_CLS,
-        names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "Conv · P4/16", "C2f · P4",
-               "Conv · P5/32", "C2f · P5", "Classify"],
-    ),
-    "rtdetr_l": dict(
-        id="rtdetr_l", title="RT-DETR-L", task="rtdetr", loader="rtdetr", weights="rtdetr-l.pt", out_html="rtdetr_l_viz.html", data_dir="data/rtdetr_l",
-        can_infer=False, attn_layer=11, col_of=_COL29_RTDETR, row_of=_ROW29_RTDETR, cols=_COLS29_RTDETR, roles=_ROLES29_RTDETR,
-        names=["HGStem · P2/4", "HGBlock", "DWConv · P3/8", "HGBlock · P3", "DWConv · P4/16", "HGBlock", "HGBlock", "HGBlock · P4",
-               "DWConv · P5/32", "HGBlock · P5", "Conv 1×1", "AIFI · Self-Attn", "Conv 1×1 · FPN P5", "Upsample ×2",
-               "Conv 1×1 (P4)", "Concat (+P4)", "RepC3", "Conv 1×1 · FPN P4", "Upsample ×2", "Conv 1×1 (P3)",
-               "Concat (+P3)", "RepC3 · 出力 P3", "Conv s2", "Concat (+FPN P4)", "RepC3 · 出力 P4", "Conv s2",
-               "Concat (+FPN P5)", "RepC3 · 出力 P5", "RTDETRDecoder"],
-    ),
-    "yolov8": dict(
-        id="yolov8", title="YOLOv8n", task="detect", weights="yolov8n.pt", out_html="yolov8_viz.html", data_dir="data/yolov8",
-        can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
-        names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "Conv · P4/16", "C2f · P4",
-               "Conv · P5/32", "C2f", "SPPF · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
-               "Upsample ×2", "Concat (+P3)", "C2f · 出力 P3", "Conv s2", "Concat (+N4)", "C2f · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C2f · 出力 P5", "Detect"],
-    ),
-    "yolov8_seg": dict(
-        id="yolov8_seg", title="YOLOv8n-seg", task="seg", weights="yolov8n-seg.pt", out_html="yolov8_seg_viz.html", data_dir="data/yolov8_seg",
-        can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
-        names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "Conv · P4/16", "C2f · P4",
-               "Conv · P5/32", "C2f", "SPPF · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
-               "Upsample ×2", "Concat (+P3)", "C2f · 出力 P3", "Conv s2", "Concat (+N4)", "C2f · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C2f · 出力 P5", "Segment Head"],
-    ),
-    "yolov8_pose": dict(
-        id="yolov8_pose", title="YOLOv8n-pose", task="pose", weights="yolov8n-pose.pt", out_html="yolov8_pose_viz.html", data_dir="data/yolov8_pose",
-        can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
-        names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "Conv · P4/16", "C2f · P4",
-               "Conv · P5/32", "C2f", "SPPF · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
-               "Upsample ×2", "Concat (+P3)", "C2f · 出力 P3", "Conv s2", "Concat (+N4)", "C2f · 出力 P4",
-               "Conv s2", "Concat (+P5)", "C2f · 出力 P5", "Pose Head"],
-    ),
-    "yolov9": dict(
-        id="yolov9", title="YOLOv9t", task="detect", weights="yolov9t.pt", out_html="yolov9_viz.html", data_dir="data/yolov9",
-        can_infer=False, attn_layer=None, col_of=_COL23, row_of=_ROW23, cols=_COLS23, roles=_ROLES23,
-        names=["Conv · P1/2", "Conv · P2/4", "ELAN1", "AConv · P3/8", "RepNCSPELAN4 · P3", "AConv · P4/16",
-               "RepNCSPELAN4 · P4", "AConv · P5/32", "RepNCSPELAN4", "SPPELAN · P5", "Upsample ×2", "Concat (+P4)",
-               "RepNCSPELAN4 · N4", "Upsample ×2", "Concat (+P3)", "RepNCSPELAN4 · P3", "AConv s2", "Concat (+N4)",
-               "RepNCSPELAN4 · P4", "AConv s2", "Concat (+P5)", "RepNCSPELAN4 · P5", "Detect"],
-    ),
-    "yolov10": dict(
-        id="yolov10", title="YOLOv10n", task="detect", weights="yolov10n.pt", out_html="yolov10_viz.html", data_dir="data/yolov10",
-        can_infer=False, attn_layer=10, col_of=_COL24, row_of=_ROW24, cols=_COLS24, roles=_ROLES24,
-        names=["Conv · P1/2", "Conv · P2/4", "C2f", "Conv · P3/8", "C2f · P3", "SCDown · P4/16", "C2f · P4",
-               "SCDown · P5/32", "C2f", "SPPF", "PSA · P5", "Upsample ×2", "Concat (+P4)", "C2f · N4",
-               "Upsample ×2", "Concat (+P3)", "C2f · 出力 P3", "Conv s2", "Concat (+N4)", "C2f · 出力 P4",
-               "SCDown s2", "Concat (+P5)", "C2fCIB · 出力 P5", "v10Detect"],
-    ),
-}
+def fuse_for_inference(model, fuse=True):
+    """ultralytics の predict()/export と同じく Conv+BN 融合と SPPF export パスを適用する。"""
+    if fuse:
+        model = model.fuse(verbose=False)
+        # RTDETRDecoder.input_proj 等の nn.Sequential(Conv2d, BatchNorm2d) も推論用に融合
+        for m in model.modules():
+            if isinstance(m, torch.nn.Sequential) and len(m) == 2 and isinstance(m[0], torch.nn.Conv2d) and isinstance(m[1], torch.nn.BatchNorm2d):
+                m[0] = torch.nn.utils.fusion.fuse_conv_bn_eval(m[0], m[1])
+                m[1] = torch.nn.Identity()
+    for m in model.modules():
+        if isinstance(m, blk.SPPF):
+            m.export = True
+    return model
 
 
 def resolve_weights(weights="yolo11n.pt"):
@@ -212,13 +46,19 @@ def resolve_weights(weights="yolo11n.pt"):
     return str(wp)
 
 
-def load_model_and_sample(weights="yolo11n.pt", image_path=None, imgsz=640, loader=None):
-    """YOLO / RT-DETR モデルと letterbox 済みサンプル画像テンソルを返す。"""
+def load_model_and_sample(weights="yolo11n.pt", image_path=None, imgsz=640, loader=None, in_ch=None):
+    """YOLO / RT-DETR モデルと letterbox 済みサンプル画像テンソルを返す（1ch グレースケール自動対応）。"""
     cls = RTDETR if (loader == "rtdetr" or "rtdetr" in str(weights).lower()) else YOLO
     wrapper = cls(resolve_weights(weights))
     model = wrapper.model.float().eval()
     if getattr(wrapper, "names", None):
         model.names = wrapper.names
+    if in_ch is None:
+        in_ch = 3
+        for mod in model.model[0].modules():
+            if isinstance(mod, torch.nn.Conv2d):
+                in_ch = int(mod.in_channels)
+                break
     p = pathlib.Path(image_path) if image_path else DEFAULT_IMAGE
     if not p.exists():
         p = pathlib.Path(os.path.dirname(ultralytics.__file__)) / "assets" / "bus.jpg"
@@ -226,7 +66,12 @@ def load_model_and_sample(weights="yolo11n.pt", image_path=None, imgsz=640, load
     if img0 is None:
         raise FileNotFoundError(f"画像を読み込めませんでした: {p}")
     img = LetterBox((imgsz, imgsz), auto=False)(image=img0)  # imgsz x imgsz BGR
-    x = torch.from_numpy(img[:, :, ::-1].copy()).permute(2, 0, 1)[None].float() / 255
+    if in_ch == 1:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        x = torch.from_numpy(gray.copy())[None, None].float() / 255
+        img = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    else:
+        x = torch.from_numpy(img[:, :, ::-1].copy()).permute(2, 0, 1)[None].float() / 255
     return model, img0, img, x, p.name
 
 
@@ -313,15 +158,93 @@ def decode_detections(pred, names, nc=None, conf_thres=0.25, iou_thres=0.7, keep
     return pred, scores, cls_max, cands, boxes, class_order
 
 
-def _r4(v):
+def decode_obb_detections(raw_out, names, nc=None, conf_thres=0.25, iou_thres=0.7):
+    """OBB / OBB26 の出力 (1, 4+nc+1, A) から回転矩形候補・NMS 後回転矩形・クラス順を返す。"""
+    import math
+    pred = raw_out[0] if isinstance(raw_out, tuple) else raw_out
+    if isinstance(pred, tuple):
+        pred = pred[0]
+    if nc is None:
+        nc = len(names)
+    scores = pred[0, 4:4 + nc]        # (nc, A)
+    angles = pred[0, 4 + nc]          # (A,) radians
+    cls_max, _ = scores.max(1)
+    mc, mi = scores.max(0)
+
+    def _xywhr_to_xyxy(cx, cy, w, h, ang):
+        ca, sa = abs(math.cos(ang)), abs(math.sin(ang))
+        hw, hh = (w * ca + h * sa) / 2.0, (w * sa + h * ca) / 2.0
+        return [round(cx - hw, 1), round(cy - hh, 1), round(cx + hw, 1), round(cy + hh, 1)]
+
+    cands = []
+    for k in torch.where(mc > conf_thres)[0].tolist():
+        cx, cy, bw, bh = pred[0, :4, k].tolist()
+        ang = float(angles[k])
+        cands.append(dict(
+            xyxy=_xywhr_to_xyxy(cx, cy, bw, bh, ang),
+            xywhr=[round(cx, 1), round(cy, 1), round(bw, 1), round(bh, 1), round(ang, 4)],
+            conf=round(float(mc[k]), 3), cls=int(mi[k]),
+        ))
+
+    nms = non_max_suppression(pred, conf_thres=conf_thres, iou_thres=iou_thres, nc=nc, rotated=True)[0]
+    boxes = []
+    for row in nms:
+        cx, cy, bw, bh, cf, cl, ang = row[:7].tolist()
+        boxes.append(dict(
+            xyxy=_xywhr_to_xyxy(cx, cy, bw, bh, ang),
+            xywhr=[round(cx, 1), round(cy, 1), round(bw, 1), round(bh, 1), round(ang, 4)],
+            angleDeg=round(math.degrees(ang), 1),
+            conf=round(cf, 3), cls=int(cl), name=names[int(cl)],
+        ))
+
+    det_cls = list(dict.fromkeys(b["cls"] for b in boxes))
+    class_order = det_cls + [int(c) for c in torch.argsort(-cls_max).tolist() if int(c) not in det_cls]
+    return pred, scores, angles, cls_max, cands, boxes, class_order
+
+
+def r4(v):
     return float(f"{float(v):.4g}")
+
+
+_r4 = r4
 
 
 def tensor_stats(a):
     a = np.asarray(a, np.float32)
     h, e = np.histogram(a, 24)
-    return dict(min=_r4(a.min()), max=_r4(a.max()), mean=_r4(a.mean()), std=_r4(a.std()),
-                hist=h.tolist(), range=[_r4(e[0]), _r4(e[-1])])
+    return dict(min=r4(a.min()), max=r4(a.max()), mean=r4(a.mean()), std=r4(a.std()),
+                hist=h.tolist(), range=[r4(e[0]), r4(e[-1])])
+
+
+stats_of = tensor_stats
+
+
+def nparams(m):
+    return int(sum(p.numel() for p in m.parameters()))
+
+
+_mod_params = nparams
+
+
+def pack_stage(sid, branch, title, op, path, code, desc, tensor, params, mean_mode="abs"):
+    """Head ステージの特徴マップ・代表チャンネル・統計情報を統一形式でパックする。"""
+    a = tensor[0].numpy() if tensor.ndim == 4 else tensor.numpy()
+    C, H, W = a.shape[0], a.shape[1], a.shape[2]
+    std = a.reshape(C, -1).std(1)
+    top = np.argsort(-std)[:min(8, C)]
+    ch_pool = {str(int(c)): png_gray(a[int(c)], min(H, 80)) for c in top}
+    if mean_mode == "max_sqrt":
+        m_img = png_gray(a.max(0) ** 0.5, min(H, 96))
+    elif mean_mode == "mean_raw":
+        m_img = png_gray(a.mean(0), min(H, 96))
+    else:
+        m_img = png_gray(np.abs(a).mean(0), min(H, 96))
+    return dict(
+        id=sid, branch=branch, title=title, op=op, path=path, code=code, desc=desc,
+        C=int(C), H=int(H), W=int(W), params=int(params),
+        mean=m_img, ch=[dict(idx=int(c)) for c in top], chPool=ch_pool,
+        stats=tensor_stats(a),
+    )
 
 
 def _pack_fn_tensor(t, max_mean=64, max_ch=48, same_as_stage=False):
@@ -341,10 +264,6 @@ def _pack_fn_tensor(t, max_mean=64, max_ch=48, same_as_stage=False):
     )
 
 
-def _mod_params(m):
-    return int(sum(p.numel() for p in m.parameters()))
-
-
 def _wshape(m):
     parts = []
     for k, p in m.named_parameters(recurse=False):
@@ -352,18 +271,32 @@ def _wshape(m):
     return ", ".join(parts)
 
 
+def conv_stage_code(out_var, in_var, mod_expr, mod, padding=0, groups=1, comment=""):
+    """Ultralytics Conv / DWConv のステージ代表コード文字列を生成する（BN 融合有無に自動追従）。"""
+    extra = []
+    if padding:
+        extra.append(f"padding={padding}")
+    if groups != 1:
+        extra.append(f"groups={groups}")
+    ex = (", " + ", ".join(extra)) if extra else ""
+    cmt = f"  # {comment}" if comment else ""
+    if hasattr(mod, "bn"):
+        return f"{out_var} = F.silu(F.batch_norm(F.conv2d({in_var}, {mod_expr}.conv.weight{ex}), {mod_expr}.bn)){cmt}"
+    bias = f", {mod_expr}.conv.bias" if mod.conv.bias is not None else ""
+    return f"{out_var} = F.silu(F.conv2d({in_var}, {mod_expr}.conv.weight{bias}{ex})){cmt}"
+
+
 def funcs_conv(mod, x_in, path, in_var="x"):
-    """Ultralytics Conv / DWConv を F.conv2d → F.batch_norm → F.silu の 3 関数に分解して実測する。"""
-    with torch.no_grad():
-        c = mod.conv
-        y0 = c(x_in)
-        y1 = mod.bn(y0)
-        y2 = mod.act(y1.clone())  # inplace=True で y1 を上書きしないよう clone()
+    """Ultralytics Conv / DWConv を PyTorch 関数ステップに分解して実測する（BN 融合時は F.conv2d → F.silu）。"""
+    c = mod.conv
+    has_bn = hasattr(mod, "bn")
     k = c.kernel_size[0]
     s = c.stride[0]
     p = c.padding[0]
     g = c.groups
     args = [in_var, f"{path}.conv.weight"]
+    if c.bias is not None:
+        args.append(f"{path}.conv.bias")
     if s != 1:
         args.append(f"stride={s}")
     if p != 0:
@@ -371,6 +304,34 @@ def funcs_conv(mod, x_in, path, in_var="x"):
     if g != 1:
         args.append(f"groups={g}")
     conv_kind = f"DWConv {k}×{k}" if g > 1 else f"Conv {k}×{k}"
+
+    if not has_bn:
+        with torch.no_grad():
+            y0 = c(x_in)
+            y1 = mod.act(y0.clone())  # inplace=True で y0 を上書きしないよう clone()
+        return [
+            dict(
+                op="F.conv2d", label=f"F.conv2d ({k}×{k}{' dw' if g > 1 else ''})", fam="conv",
+                path=f"{path}.conv", mod=repr(c), weights=_wshape(c),
+                inShape=list(x_in.shape), outShape=list(y0.shape), params=_mod_params(c),
+                code=f"y0 = F.conv2d({', '.join(args)})",
+                desc=f"{conv_kind} 畳み込み（推論用に学習時の BatchNorm を重み・バイアスへ融合済み）。SiLU 活性化前の出力。",
+                **_pack_fn_tensor(y0),
+            ),
+            dict(
+                op="F.silu", label="F.silu", fam="ff",
+                path=f"{path}.act", mod="SiLU()", weights="",
+                inShape=list(y0.shape), outShape=list(y1.shape), params=0,
+                code="y1 = F.silu(y0)  # y0 * torch.sigmoid(y0)",
+                desc="SiLU（Swish）活性化関数。負の領域を滑らかに 0 付近（最小 -0.278）へ押しつぶし、正の反応を通す。",
+                **_pack_fn_tensor(y1, same_as_stage=True),
+            ),
+        ]
+
+    with torch.no_grad():
+        y0 = c(x_in)
+        y1 = mod.bn(y0)
+        y2 = mod.act(y1.clone())  # inplace=True で y1 を上書きしないよう clone()
     return [
         dict(
             op="F.conv2d", label=f"F.conv2d ({k}×{k}{' dw' if g > 1 else ''})", fam="conv",
@@ -512,6 +473,32 @@ def funcs_sigmoid(logits, nc, head_idx=23):
         desc=f"{nc} クラスそれぞれの生ロジットを独立に 0〜1 の確信度に変換する（多ラベル対応のため softmax ではなく sigmoid）。",
         **_pack_fn_tensor(y, same_as_stage=True),
     )]
+
+
+def funcs_obb_angle(a2, head_idx=23):
+    """OBB / OBB26 の角度デコード (sigmoid - 0.25) * pi を PyTorch 関数ステップとして記録する。"""
+    import math
+    with torch.no_grad():
+        s = a2.sigmoid()
+        ang = (s - 0.25) * math.pi
+    return [
+        dict(
+            op="torch.sigmoid", label="torch.sigmoid (1ch)", fam="output",
+            path=f"model.{head_idx}.angle", mod="torch.sigmoid", weights="",
+            inShape=list(a2.shape), outShape=list(s.shape), params=0,
+            code="s = torch.sigmoid(a2)  # 0〜1 へ圧縮",
+            desc="生の角度ロジットを 0〜1 の範囲に圧縮する。",
+            **_pack_fn_tensor(s),
+        ),
+        dict(
+            op="Tensor.sub / mul", label="(s - 0.25) × π", fam="attention",
+            path=f"model.{head_idx}.angle", mod="sub(0.25) * pi", weights="",
+            inShape=list(s.shape), outShape=list(ang.shape), params=0,
+            code="angle = (s - 0.25) * math.pi  # [-π/4, 3π/4] = [-45°, +135°]",
+            desc="0〜1 を [-45°, +135°]（[-π/4, 3π/4] rad）の回転角へ線形写像し、斜め物体の向きを表す。",
+            **_pack_fn_tensor(ang, same_as_stage=True),
+        ),
+    ]
 
 
 def funcs_kpts_decode(k2, stride, head_idx=23, direct_offset=False):

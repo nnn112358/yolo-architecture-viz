@@ -157,3 +157,50 @@ svg.dg { font-family: var(--sans); user-select: none; -webkit-user-select: none;
 .card .s { font: 9px var(--mono); color: var(--muted); }
 .calc-strip { flex: none; font: 11px/1.45 var(--mono); padding: 6px 12px; background: var(--pane-head); border-top: 1px solid var(--line); min-height: 29px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calc-strip .m { color: var(--muted); }
+
+/* ---------- ONNX / PyTorch 粒度切替・ONNX インスペクタ（全ページ共有） ---------- */
+.gran-ctl { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.gran-ctl .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--surface); }
+.gran-ctl .seg button { border: 0; background: transparent; color: var(--muted); font: 600 11px/1 var(--sans); padding: 4px 8px; cursor: pointer; }
+.gran-ctl .seg button.active { background: var(--accent-soft); color: var(--accent-ink); }
+.onnx-path { font: 11px/1.4 var(--mono); color: var(--muted); word-break: break-all; margin: 2px 0 6px; }
+.onnx-kv { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.onnx-kv span { font: 11px/1.3 var(--mono); background: var(--op); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; }
+.onnx-kv b { color: var(--muted); font-weight: 600; margin-right: 4px; }
+.onnx-init-tag { display: inline-block; font: 700 9.5px/1 var(--sans); padding: 2px 5px; border-radius: 3px; background: var(--attention-soft); color: var(--attention); margin-left: 4px; vertical-align: middle; }
+.onnx-stats { font: 10.5px/1.4 var(--mono); color: var(--muted); margin-top: 2px; }
+.ops { border-collapse: collapse; font: 10.5px/1.5 var(--mono); width: 100%; }
+.ops td { border-top: 1px solid var(--line); padding: 4px 6px; vertical-align: top; }
+.ops .fn { font-weight: 700; color: var(--ff); white-space: nowrap; }
+
+/* ---------- Classify / Semantic / RT-DETR 追加パネル（全ページ共有） ---------- */
+.prob-list { display: flex; flex-direction: column; gap: 4px; max-width: 560px; }
+.prob-row { display: flex; align-items: center; gap: 7px; padding: 3px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--pane-head); font: 11px var(--mono); cursor: pointer; }
+.prob-row:hover { border-color: var(--rule); background: var(--hot); }
+.prob-row.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--pane-head)); font-weight: 600; }
+.prob-row .pn { min-width: 11em; font-family: var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prob-row .pb { flex: 1; height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; min-width: 60px; }
+.prob-row .pb i { display: block; height: 100%; border-radius: 4px; background: var(--ff); }
+.prob-row .pv { min-width: 4.5em; text-align: right; color: var(--fg); }
+.sem-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; border: 1px solid rgba(0,0,0,.2); }
+
+/* ---------- 右上: 順伝播ソースコードペイン（全ページ共有） ---------- */
+.code { flex: 1; min-height: 0; overflow: auto; background: var(--surface); }
+.code pre { margin: 0; padding: 6px 0; font: 11.5px/1.55 var(--mono); min-width: max-content; }
+.code pre > div { white-space: pre; padding-right: 16px; border-left: 3px solid transparent; display: flex; cursor: pointer; }
+.code .no { width: 3.6em; padding-right: 10px; text-align: right; color: var(--muted); user-select: none; background: var(--surface); flex: none; position: sticky; left: 0; }
+.code pre > div.plain { cursor: default; }
+.code pre > div.sub { background: color-mix(in srgb, var(--pane-head) 72%, var(--surface)); border-left-color: var(--line); }
+.code pre > div.sub .no { background: color-mix(in srgb, var(--pane-head) 72%, var(--surface)); font-size: 10px; }
+.code pre > div.head { background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface)); border-left-color: var(--accent-ink); font-weight: 600; }
+.code pre > div.head .no { background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface)); }
+.code pre > div:not(.plain):hover { background: var(--hot); }
+.code pre > div:not(.plain):hover .no { background: var(--hot); }
+.code pre > div.sel { background: var(--accent-soft); border-left-color: var(--accent); }
+.code pre > div.sel .no { background: var(--accent-soft); }
+.code .c { color: var(--muted); font-style: italic; }
+.code .k { color: var(--accent-ink); }
+.code .f { color: var(--ff); font-weight: 600; }
+.code .v { font-weight: 600; }
+.code .tg { color: var(--accent-ink); font-weight: 700; padding: 0 4px; border-radius: 3px; }
+.code .tg:hover { background: var(--accent); color: #111; }

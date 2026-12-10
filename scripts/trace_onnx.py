@@ -533,7 +533,11 @@ def run_model(model_id, onnx_override=None):
             pt = pathlib.Path(td) / cfg["weights"]
             shutil.copy(resolve_weights(cfg["weights"]), pt)
             cls = RTDETR if cfg.get("loader") == "rtdetr" else YOLO
-            exported = cls(str(pt)).export(format="onnx", imgsz=cfg.get("imgsz", 640), simplify=True, verbose=False)
+            try:
+                exported = cls(str(pt)).export(format="onnx", imgsz=cfg.get("imgsz", 640), simplify=True, verbose=False)
+            except Exception as e:
+                print(f"  [warn] simplify=True failed for {model_id} ({e}); retrying with simplify=False")
+                exported = cls(str(pt)).export(format="onnx", imgsz=cfg.get("imgsz", 640), simplify=False, verbose=False)
             res, total = extract_onnx_ops(pathlib.Path(exported), pt_ops_path)
 
     with open(out_path, "w", encoding="utf-8") as f:
