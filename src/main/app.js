@@ -116,7 +116,7 @@ function descOf(i) {
   if (i < 0) return `元の画像を長辺 ${IMGSZ} に縮小し、余白を灰色（114）で埋めて ${IMGSZ}×${IMGSZ} にする（letterbox）。画素値を 0〜1 にして RGB の 3 チャンネルに並べたものが <code>x</code>。`;
   const t = typ(i), [, C, H] = outShape(i);
   if (t === "Conv") return COL(i) === 0
-    ? `畳み込みで特徴を抽出し（${H}×${H}, ${C}ch）、BatchNorm → SiLU で整える。`
+    ? `畳み込みで特徴を抽出し（${H}×${H}, ${C}ch）、SiLU を通す。学習時の BatchNorm は推論用に Conv の重みへ融合済み。`
     : `特徴マップのチャンネル変換またはストライド 2 のダウンサンプリング（${H}×${H}, ${C}ch）を行う。`;
   if (t === "DWConv") return `Depthwise 畳み込み（グループ数 = チャンネル数）で空間解像度を半分（${H}×${H}）にしながら軽量にダウンサンプリングする。`;
   if (t === "HGStem") return `RT-DETR（HGNetv2）の入力 Stem。複数の 3×3 / 2×2 畳み込みと MaxPool を組み合わせて 1/4 解像度（${H}×${H}, ${C}ch）の初期特徴を作る。`;

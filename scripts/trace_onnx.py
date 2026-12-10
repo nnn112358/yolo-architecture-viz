@@ -340,6 +340,11 @@ def _map_pt_units(units, pt_units):
                 score += 10
             else:
                 continue
+            # Resize は出力形が完全一致する interpolate だけに対応させる。export 専用の最終 Resize
+            # （yolo26-depth の 4 倍拡大など）が Head 途中の別の interpolate に化けるのを防ぎ、
+            # 一致がなければ下のフォールバックで入力元（直前の演算）の対応を引き継がせる
+            if op == "Resize" and pu["out"] != u["out"]:
+                continue
             pbase = pu["base"]
             if pbase == norm_path:
                 score += 8
